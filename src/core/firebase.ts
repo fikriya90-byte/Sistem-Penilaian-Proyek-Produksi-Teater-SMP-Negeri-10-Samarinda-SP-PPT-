@@ -1,9 +1,9 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import { getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
-const app = initializeApp(firebaseConfig);
+const app = initializeApp(firebasebaseConfig);
 
 export const db = (firebaseConfig as any).firestoreDatabaseId
   ? getFirestore(app, (firebaseConfig as any).firestoreDatabaseId)
@@ -30,7 +30,7 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
   const originalMsg = (error instanceof Error ? error.message : String(error));
   console.error(`Firestore Error [${operationType}] on ${path}:`, originalMsg);
 
-  // ✅ PERBAIKAN: Jangan lempar JSON panjang ke UI. Berikan pesan yang bisa dibaca siswa/guru.
+  // Keep the UI message concise and actionable.
   if (originalMsg.includes('Missing or insufficient permissions')) {
     throw new Error('Akses ditolak oleh aturan keamanan. Hubungi Admin/Guru.');
   }
@@ -43,14 +43,3 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
 
   throw new Error(originalMsg || 'Terjadi kesalahan sistem.');
 }
-
-async function testConnection() {
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.warn('Firestore connection warning: client appears offline.');
-    }
-  }
-}
-testConnection();
