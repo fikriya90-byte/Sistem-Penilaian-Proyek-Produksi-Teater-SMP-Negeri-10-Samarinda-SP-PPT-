@@ -1,21 +1,15 @@
 // src/components/modules/ReportTemplatesTab.tsx
-// ===================================================
-// Tab "Laporan Peran" — UI utama untuk mengakses
-// 13 template laporan HTML per-peran.
-// Setiap role hanya melihat laporannya sendiri;
-// guru/admin/super-admin melihat semuanya.
-// ===================================================
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Crown, FileText, Wallet, Sparkles, Film, Star, Users,
   Package, Camera, Layers, Palette, Scissors, Music,
   ExternalLink, Search, Trash2, CheckCircle, Clock,
   Info, ShieldAlert, BookOpen, GraduationCap, FileCheck, X,
+  Eye
 } from 'lucide-react';
 import { useAuth } from '../../core/authContext';
 import { useToast } from '../common/Toast';
 import {
-  REPORT_TEMPLATES,
   REPORT_CATEGORIES,
   REPORT_CATEGORY_COLORS,
   REPORT_GRADIENTS,
@@ -24,8 +18,8 @@ import {
   TEACHER_ROLES,
   getReportTemplatesForRole,
   getReportStorageKey,
-  buildReportUrl,
 } from '../../core/reportTemplates';
+import { ReportFillModal } from './ReportFillModal';
 
 // ─────────────────────────────────────────────────────
 // ICON MAP
@@ -77,6 +71,9 @@ export const ReportTemplatesTab: React.FC = () => {
   const [refreshTick, setRefreshTick] = useState(0);
   const [resetTarget, setResetTarget] = useState<ReportTemplate | null>(null);
 
+  // State untuk Modal Pengisian
+  const [fillFor, setFillFor] = useState<ReportTemplate | null>(null);
+
   const isTeacher = !!user && TEACHER_ROLES.includes(user.role);
 
   const accessibleReports = useMemo(
@@ -114,15 +111,9 @@ export const ReportTemplatesTab: React.FC = () => {
     return { total, filled, categories };
   }, [accessibleReports, reportsWithStatus]);
 
-  // Handle open report
+  // Handle open report (Buka Modal, bukan tab baru)
   const handleOpen = (report: ReportTemplate) => {
-    try {
-      const url = buildReportUrl(report.code);
-      window.open(url, '_blank', 'noopener,noreferrer');
-      showToast(`Membuka "${report.shortTitle}" di tab baru...`, 'info');
-    } catch (err) {
-      showToast('Gagal membuka laporan.', 'error');
-    }
+    setFillFor(report);
   };
 
   // Handle reset
@@ -185,7 +176,7 @@ export const ReportTemplatesTab: React.FC = () => {
             <p className="text-[11px] sm:text-xs text-indigo-200/90 mt-0.5 leading-relaxed">
               {isTeacher
                 ? 'Sebagai guru/admin, Anda dapat membuka semua template untuk dipelajari atau diuji-isi.'
-                : 'Isi laporan Anda di browser ini, cetak PDF, lalu unggah ke Google Drive.'}
+                : 'Isi laporan Anda di form ini. Data otomatis tersimpan di perangkat Anda.'}
             </p>
           </div>
         </div>
@@ -223,7 +214,7 @@ export const ReportTemplatesTab: React.FC = () => {
             <GraduationCap className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-300" />
             <p className="text-[10px] sm:text-[11px] text-indigo-100 leading-relaxed">
               <strong>Mode Guru:</strong> Laporan siswa tersimpan di perangkat masing-masing.
-              Untuk melihat hasil siswa, minta mereka mengunggah <strong>PDF ke folder Drive kelas</strong>.
+              Untuk melihat hasil siswa, minta mereka menyimpan/mengekspor laporan lalu mengunggahnya ke Drive kelas.
             </p>
           </div>
         )}
@@ -237,10 +228,9 @@ export const ReportTemplatesTab: React.FC = () => {
         <div className="text-[11px] sm:text-xs text-blue-900 dark:text-blue-200 leading-relaxed">
           <p className="font-bold mb-1">Cara Menggunakan Laporan</p>
           <ol className="list-decimal pl-4 space-y-0.5">
-            <li>Klik <strong>"Buka &amp; Isi"</strong> — laporan terbuka di tab baru.</li>
-            <li>Isi kolom abu-abu, tersimpan <strong>otomatis</strong> di browser Anda.</li>
-            <li>Klik <strong>"Cetak / Simpan PDF"</strong> di toolbar laporan → pilih <em>Save as PDF</em>, ukuran A4.</li>
-            <li>Unggah PDF ke Google Drive, lalu kirim link ke Guru Pengampu.</li>
+            <li>Klik <strong>"Buka &amp; Isi"</strong> — form laporan akan muncul.</li>
+            <li>Isi kolom yang tersedia. Data tersimpan <strong>otomatis</strong> di browser Anda.</li>
+            <li>Klik <strong>"Generate Laporan"</strong> jika semua sudah terisi.</li>
           </ol>
         </div>
       </div>
@@ -425,7 +415,7 @@ export const ReportTemplatesTab: React.FC = () => {
             <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 flex items-start gap-2">
               <Info className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
               <p className="text-[10px] text-amber-900 dark:text-amber-200 leading-relaxed">
-                Pastikan Anda sudah <strong>mencetak / menyimpan PDF</strong> laporan sebelum reset.
+                Pastikan Anda sudah <strong>mengunduh/menyimpan</strong> laporan sebelum reset.
               </p>
             </div>
 
@@ -446,6 +436,20 @@ export const ReportTemplatesTab: React.FC = () => {
             </div>
           </div>
         </div>
+      )}
+
+      {/* ═══════════════════════════════════════════════ */}
+      {/* MODAL PENGISIAN LAPORAN (BARU) */}
+      {/* ═══════════════════════════════════════════════ */}
+      {fillFor && (
+        <ReportFillModal
+          template={fillFor}
+          onClose={() => {
+            setFillFor(null);
+            // Refresh status badge setelah modal ditutup (jika ada perubahan)
+            setRefreshTick((t) => t + 1);
+          }}
+        />
       )}
     </div>
   );
