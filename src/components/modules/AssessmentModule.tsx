@@ -15,13 +15,19 @@ import { useToast } from '../common/Toast';
 import { exportMultiSheetXLSX } from '../../utils/exportXLSX';
 
 // Helper untuk cek jadwal penilaian
-function isAssessmentOpen(sd: any, sid: ProductionStage) {
-  const cfg = sd?.[sid];
-  if (!cfg) return { open: false, reason: 'disabled' as const };
+function isAssessmentOpen(sd: any, sid: ProductionStage, activeStage?: string | null) {
+  const cfg = sd?.[sid] || {};
+  // Tahap yang sedang aktif (currentStage dari Kelola Tahapan) dianggap dibuka guru.
+  const isActive = !!activeStage && activeStage === sid;
   // Guru menyimpan 'enabled' (AssessmentScheduleModule & StageManagerModule); 'assessmentEnabled' untuk data lama.
   const raw = cfg.enabled ?? cfg.assessmentEnabled;
-  const isEnabled = raw === true || raw === 'true';
+  const isEnabled = raw === true || raw === 'true' || isActive;
   if (!isEnabled) return { open: false, reason: 'disabled' as const };
+  if (isActive) {
+    const endOnly = cfg.endDate ? new Date(cfg.endDate + 'T' + (cfg.endTime || '23:59') + ':00').getTime() : NaN;
+    if (!isNaN(endOnly) && Date.now() > endOnly) return { open: false, reason: 'ended' as const, endMs: endOnly };
+    return { open: true, reason: 'open' as const };
+  }
   
   let sMs: number | undefined, eMs: number | undefined;
   if (cfg.startDate) { const iso = new Date(`${cfg.startDate}T${cfg.startTime || '00:00'}:00`).toISOString(); sMs = new Date(iso).getTime(); }
@@ -134,7 +140,7 @@ export const AssessmentModule: React.FC = () => {
 
   // 5. Buka Modal Penilaian
   const openGrading = (s: UserProfile) => {
-    const aStatus = isAssessmentOpen(stageConfig?.stageDeadlines, selectedStage);
+    const aStatus = isAssessmentOpen(stageConfig?.stageDeadlines, selectedStage, stageConfig?.currentStage);
     if (!canManageAll && !aStatus.open) {
       showToast('Penilaian tahap ini sedang ditutup atau belum dibuka.', 'warning');
       return;
@@ -245,7 +251,7 @@ export const AssessmentModule: React.FC = () => {
 
   if (!activeClass) return <div className="p-8 text-center text-amber-600 font-bold">Anda Belum Masuk ke Kelas</div>;
 
-  const aStatus = isAssessmentOpen(stageConfig?.stageDeadlines, selectedStage);
+  const aStatus = isAssessmentOpen(stageConfig?.stageDeadlines, selectedStage, stageConfig?.currentStage);
 
   return (
     <div className="space-y-6 pb-24">
@@ -279,7 +285,7 @@ export const AssessmentModule: React.FC = () => {
           <div className="flex items-center gap-2 overflow-x-auto pb-2 scrollbar-none">
             {STAGES.map(s => {
               const isA = selectedStage === s.id;
-              const st = isAssessmentOpen(stageConfig?.stageDeadlines, s.id);
+              const st = isAssessmentOpen(stageConfig?.stageDeadlines, s.id, stageConfig?.currentStage);
               return (
                 <button key={s.id} onClick={() => setSelectedStage(s.id)} disabled={!st.open && !canManageAll}
                   className={`px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition flex items-center gap-2 ${isA ? (st.open ? 'bg-gradient-to-r from-amber-500 to-amber-600 text-white' : 'bg-rose-500 text-white') : st.open ? 'bg-white text-slate-600 border' : 'bg-slate-100 text-slate-400 opacity-60'}`}>
