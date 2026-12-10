@@ -18,7 +18,8 @@ import { exportMultiSheetXLSX } from '../../utils/exportXLSX';
 function isAssessmentOpen(sd: any, sid: ProductionStage) {
   const cfg = sd?.[sid];
   if (!cfg) return { open: false, reason: 'disabled' as const };
-  const raw = cfg.assessmentEnabled;
+  // Guru menyimpan 'enabled' (AssessmentScheduleModule & StageManagerModule); 'assessmentEnabled' untuk data lama.
+  const raw = cfg.enabled ?? cfg.assessmentEnabled;
   const isEnabled = raw === true || raw === 'true';
   if (!isEnabled) return { open: false, reason: 'disabled' as const };
   
