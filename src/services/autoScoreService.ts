@@ -3,7 +3,34 @@ import { AttendanceRecord, AttendanceSession, DeadlineSubmission, ProductionStag
 import { ASSESSOR_WEIGHTS, normalizeUserRole, STAGES, ASSESSMENT_MATRIX } from '../core/constants';
 
 // =====================================================
-// 1. SKOR TANGGUNG JAWAB / DEADLINE (Sesuai Spesifikasi 6.2)
+// 0. BOBOT NILAI AKHIR (skala 100, total harus = 100)
+// Ubah angka di sini saja.
+// =====================================================
+export const FINAL_WEIGHTS = {
+  PERTUNJUKAN_GURU: 30, // satu penilaian guru untuk seluruh pertunjukan, berlaku ke semua siswa
+  STAGE: { PERSIAPAN: 10, PELAKSANAAN: 15, PERTUNJUKAN: 15, PASCA: 10 } as Record<string, number>,
+  DEADLINE: 10,
+  ATTENDANCE: 10,
+};
+
+(function validateWeights() {
+  const stageSum = Object.values(FINAL_WEIGHTS.STAGE).reduce((a, b) => a + b, 0);
+  const total = FINAL_WEIGHTS.PERTUNJUKAN_GURU + stageSum + FINAL_WEIGHTS.DEADLINE + FINAL_WEIGHTS.ATTENDANCE;
+  if (total !== 100) console.warn(`[autoScore] Total bobot = ${total}, seharusnya 100.`);
+})();
+
+const DAY_MS = 86400000;
+const TEACHER_GROUP = 'GURU';
+const PERFORMANCE_KEY = 'PENAMPILAN_GURU';
+
+function clamp100(v: any): number {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return 0;
+  return Math.min(100, Math.max(0, n));
+}
+
+// =====================================================
+// 1. SKOR TANGGUNG JAWAB / DEADLINE
 // =====================================================
 export interface TaskResponsibilityResult {
   score: 1 | 2 | 3 | 4;
@@ -23,7 +50,7 @@ export function computeTaskResponsibility(
   student: UserProfile,
   tasks: TaskItem[],
   submissions: DeadlineSubmission[],
-  stage?: ProductionStage // Opsional, untuk fleksibilitas
+  stage?: ProductionStage
 ): TaskResponsibilityResult {
   const myTasks = tasks.filter(t => {
     const tStage = (t as any).stage ?? (t as any).stageId;
@@ -44,7 +71,6 @@ export function computeTaskResponsibility(
       return true;
     }
 
-    // Legacy fallback
     return (
       t.assigneeId === student.uid ||
       (t as any).targetRole === student.role ||
@@ -72,17 +98,22 @@ export function computeTaskResponsibility(
     if (sub.status === 'SELESAI' && sub.submittedAt) {
       const dueMs = new Date(task.dueDate).getTime();
       const subMs = new Date(sub.submittedAt).getTime();
-      const diffDays = Math.floor((subMs - dueMs) / 86400000);
-
-      if (diffDays <= -1) {
-        awal += 1;
-        details.push({ taskId: task.id, title: task.title, status: 'AWAL', dueDate: task.dueDate });
-      } else if (diffDays === 0) {
+      if (!Number.isFinite(dueMs) || !Number.isFinite(subMs)) {
         tepat += 1;
         details.push({ taskId: task.id, title: task.title, status: 'TEPAT', dueDate: task.dueDate });
-      } else if (diffDays <= 2) {
+        return;
+      }
+      const diffMs = subMs - dueMs;
+
+      if (diffMs <= -DAY_MS) {
+        awal += 1;
+        details.push({ taskId: task.id, title: task.title, status: 'AWAL', dueDate: task.dueDate });
+      } else if (diffMs <= 0) {
+        tepat += 1;
+        details.push({ taskId: task.id, title: task.title, status: 'TEPAT', dueDate: task.dueDate });
+      } else if (diffMs <= 2 * DAY_MS) {
         telatRingan += 1;
-        if (isCritical && diffDays > 1) criticalLate += 1;
+        if (isCritical) criticalLate += 1;
         details.push({ taskId: task.id, title: task.title, status: 'TELAT_RINGAN', dueDate: task.dueDate });
       } else {
         telatBerat += 1;
@@ -97,7 +128,6 @@ export function computeTaskResponsibility(
   });
 
   const totalTasks = myTasks.length;
-
   if (totalTasks === 0) {
     return {
       score: 4, totalTasks: 0,
@@ -109,7 +139,6 @@ export function computeTaskResponsibility(
   const onTime = awal + tepat;
   const pctOnTime = Math.round((onTime / totalTasks) * 100);
 
-  // Sesuai Spesifikasi Poin 6.2 Tabel Deadline:
   // >= 90% -> 4 | 75-89% -> 3 | 50-74% -> 2 | < 50% -> 1
   let score: 1 | 2 | 3 | 4;
   if (pctOnTime >= 90 && criticalMissed === 0) score = 4;
@@ -117,7 +146,7 @@ export function computeTaskResponsibility(
   else if (pctOnTime >= 50) score = 2;
   else score = 1;
 
-  // Penalti fatal jika melewatkan tugas kritis
+  // Tugas kritis terlewat = nilai 1
   if (criticalMissed > 0) score = 1;
 
   return {
@@ -127,7 +156,7 @@ export function computeTaskResponsibility(
 }
 
 // =====================================================
-// 2. SKOR KEHADIRAN / PRESENSI (Sesuai Spesifikasi 6.2)
+// 2. SKOR KEHADIRAN
 // =====================================================
 export interface AttendanceResult {
   score: 1 | 2 | 3 | 4;
@@ -152,9 +181,7 @@ export function computeAttendanceScore(
   });
 
   const sessionIds = new Set(stageSessions.map(s => s.id));
-  const myRecords = records.filter(r =>
-    r.studentId === student.uid && sessionIds.has(r.sessionId)
-  );
+  const myRecords = records.filter(r => r.studentId === student.uid && sessionIds.has(r.sessionId));
 
   let hadir = 0, izinSakit = 0, alpa = 0;
   let hasFatalAlpa = false;
@@ -172,34 +199,31 @@ export function computeAttendanceScore(
   });
 
   const totalSessions = stageSessions.length;
-  const totalMyRecords = myRecords.length;
-
   if (totalSessions === 0) {
     return { score: 4, totalSessions: 0, hadir: 0, izinSakit: 0, alpa: 0, pct: 100, hasFatalAlpa: false };
   }
-
-  if (totalMyRecords === 0) {
+  if (myRecords.length === 0) {
     return { score: 1, totalSessions, hadir: 0, izinSakit: 0, alpa: totalSessions, pct: 0, hasFatalAlpa: true };
   }
 
+  // Sesi tanpa catatan dihitung tidak hadir
   const effectiveHadir = hadir + izinSakit;
   const pct = Math.round((effectiveHadir / totalSessions) * 100);
 
-  // Sesuai Spesifikasi Poin 6.2 Tabel Presensi:
-  // >= 90% -> 4 | 80-89% -> 3 | 70-79% -> 2 | < 70% -> 1
+  // >= 90 -> 4 | 80-89 -> 3 | 70-79 -> 2 | < 70 -> 1
   let score: 1 | 2 | 3 | 4;
   if (pct >= 90) score = 4;
   else if (pct >= 80) score = 3;
   else if (pct >= 70) score = 2;
   else score = 1;
 
-  if (alpa >= 3 || hasFatalAlpa) score = Math.min(score, 2) as any;
+  if (alpa >= 3 || hasFatalAlpa) score = Math.min(score, 2) as 1 | 2 | 3 | 4;
 
   return { score, totalSessions, hadir, izinSakit, alpa, pct, hasFatalAlpa };
 }
 
 // =====================================================
-// 3. KEDISIPLINAN PEMERAN (Untuk Evaluasi Internal)
+// 3. KEDISIPLINAN PEMERAN
 // =====================================================
 export function computePemeranDiscipline(taskScore: number, attendScore: number): 1 | 2 | 3 | 4 {
   const avg = (taskScore + attendScore) / 2;
@@ -207,9 +231,69 @@ export function computePemeranDiscipline(taskScore: number, attendScore: number)
 }
 
 // =====================================================
-// 4. MESIN UTAMA: PERHITUNGAN NILAI AKHIR 360°
+// 4. HELPER PENILAI
 // =====================================================
+export function getGroupCategoryKey(targetRole: string, assessorRole: string): string {
+  const t = normalizeUserRole(targetRole);
+  const a = normalizeUserRole(assessorRole);
 
+  if (a === 'Guru Pengampu' || a === 'Admin' || a === 'Super Admin') return TEACHER_GROUP;
+
+  const matrix = ASSESSMENT_MATRIX[t] || [];
+  for (const rel of matrix) {
+    if (rel.roles.includes(a)) return rel.category;
+  }
+  return 'LAINNYA';
+}
+
+// Satu penilai hanya dihitung sekali: ambil versi terbaru.
+function isNewerForm(a: AssessmentRecord, b: AssessmentRecord): boolean {
+  const va = a.version ?? 0, vb = b.version ?? 0;
+  if (va !== vb) return va > vb;
+  return String(a.updatedAt || a.createdAt || '') > String(b.updatedAt || b.createdAt || '');
+}
+
+function latestFormPerAssessor(forms: AssessmentRecord[]): AssessmentRecord[] {
+  const map = new Map<string, AssessmentRecord>();
+  for (const f of forms) {
+    const cur = map.get(f.assessorId);
+    if (!cur || isNewerForm(f, cur)) map.set(f.assessorId, f);
+  }
+  return [...map.values()];
+}
+
+// Skor grup (skala 1-4) = rata-rata penilai dalam grup.
+function groupScore14(forms: AssessmentRecord[]): number | null {
+  const latest = latestFormPerAssessor(forms);
+  if (latest.length === 0) return null;
+  const sum = latest.reduce((acc, f) => acc + clamp100(f.totalScore) / 25, 0);
+  return sum / latest.length;
+}
+
+// =====================================================
+// 5. NILAI PERTUNJUKAN KHUSUS GURU (satu nilai untuk semua siswa)
+// Disimpan di classes/{id}/config/stageManager -> overallPerformanceScore (0-100)
+// =====================================================
+export interface TeacherPerformanceResult {
+  isFilled: boolean;
+  score100: number | null;
+  score14: number | null;
+}
+
+export function computeTeacherPerformance(stageConfig: any): TeacherPerformanceResult {
+  const raw = stageConfig?.overallPerformanceScore;
+  if (raw === null || raw === undefined || raw === '') {
+    return { isFilled: false, score100: null, score14: null };
+  }
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return { isFilled: false, score100: null, score14: null };
+  const v = clamp100(n);
+  return { isFilled: true, score100: v, score14: v / 25 };
+}
+
+// =====================================================
+// 6. MESIN UTAMA: NILAI AKHIR
+// =====================================================
 export interface StageGroupScore {
   groupKey: string;
   weight: number;
@@ -234,6 +318,7 @@ export interface StudentGradeResult {
   stages: Record<string, StageScoreResult>;
   deadline: TaskResponsibilityResult;
   attendance: AttendanceResult;
+  teacherPerformance: TeacherPerformanceResult;
   finalScore14: number | null;
   finalScore100: number | null;
   isFinalPublished: boolean;
@@ -249,148 +334,99 @@ export function calculateStudentFinalGrade(
   sessions: AttendanceSession[] = [],
   records: AttendanceRecord[] = []
 ): StudentGradeResult {
-  
   const targetRole = normalizeUserRole(student.role);
-  
-  // A. Hitung Komponen Otomatis
+
   const deadline = computeTaskResponsibility(student, tasks, submissions);
   const attendance = computeAttendanceScore(student, sessions, records);
+  const teacherPerformance = computeTeacherPerformance(stageConfig);
 
-  let rawFinalScore14 = 0;
-  let isAllStagesComplete = true;
   const pendingReasons: string[] = [];
-  
-  // Bobot Tahapan & Komponen Sistem sesuai Spesifikasi 3
-  const stageWeights: Record<string, number> = {
-    PERSIAPAN: 15,
-    PELAKSANAAN: 20,
-    PERTUNJUKAN: 30,
-    PASCA: 15,
-  };
-  const deadlineWeight = 10;
-  const attendanceWeight = 10;
-
   const stageResults: Record<string, StageScoreResult> = {};
+  let rawFinal14 = 0;
+  let allStagesComplete = true;
 
-  // B. Hitung Skor per Tahapan (360 Derajat)
+  const roleWeights = ASSESSOR_WEIGHTS[targetRole] || ASSESSOR_WEIGHTS['Anggota Publikasi'];
+
   for (const st of STAGES) {
     const isPertunjukan = st.id === 'PERTUNJUKAN';
-    const roleWeights = ASSESSOR_WEIGHTS[targetRole] || ASSESSOR_WEIGHTS['Anggota Publikasi'];
-    const weights = isPertunjukan ? roleWeights.PERTUNJUKAN : roleWeights.REGULAR;
-    
-    // Ambil form masuk untuk siswa ini di tahap ini
-    const incomingForms = allAssessments.filter(
-      a => a.studentId === student.uid && a.stage === st.id
-    );
+    const weights = ((isPertunjukan ? roleWeights.PERTUNJUKAN : roleWeights.REGULAR) || {}) as Record<string, number>;
+    const incoming = allAssessments.filter(a => a.studentId === student.uid && a.stage === st.id);
 
     const groups: Record<string, StageGroupScore> = {};
     const pendingGroups: string[] = [];
-    let totalWeightedScore14 = 0;
-    let isStageComplete = true;
+    let weightedSum = 0;
+    let totalWeight = 0;
+    let complete = true;
 
-    for (const [groupKey, weight] of Object.entries(weights)) {
-      if (weight === 0) continue;
-      
-      let groupForms: AssessmentRecord[] = [];
-      let groupScore14: number | null = null;
+    for (const [groupKey, rawWeight] of Object.entries(weights)) {
+      const w = Number(rawWeight) || 0;
+      if (w <= 0) continue;
+      // Nilai pertunjukan guru dihitung terpisah di bawah.
+      if (groupKey === PERFORMANCE_KEY) continue;
+      // Di tahap PERTUNJUKAN, form guru digantikan nilai pertunjukan khusus guru (hindari dobel).
+      if (isPertunjukan && groupKey === TEACHER_GROUP) continue;
 
-      if (groupKey === 'PENAMPILAN_GURU') {
-        // Khusus Pertunjukan: Skor 0-100 dari Guru
-        if (typeof stageConfig?.overallPerformanceScore === 'number') {
-          groupScore14 = stageConfig.overallPerformanceScore / 25;
-        }
-      } else {
-        // Filter form berdasarkan siapa yang menilai
-        groupForms = incomingForms.filter(f => {
-          const category = getGroupCategoryKey(targetRole, f.assessorRole);
-          return category === groupKey;
-        });
+      totalWeight += w;
+      const forms = incoming.filter(f => getGroupCategoryKey(targetRole, f.assessorRole) === groupKey);
+      const s14 = groupScore14(forms);
 
-        if (groupForms.length > 0) {
-          const sum = groupForms.reduce((acc, f) => acc + (f.totalScore / 25), 0);
-          groupScore14 = sum / groupForms.length;
-        }
-      }
-
-      const isFilled = groupScore14 !== null;
       groups[groupKey] = {
         groupKey,
-        weight,
-        score14: groupScore14,
-        score100: groupScore14 !== null ? Math.round(groupScore14 * 25 * 100) / 100 : null,
-        isFilled
+        weight: w,
+        score14: s14,
+        score100: s14 !== null ? Math.round(s14 * 25 * 100) / 100 : null,
+        isFilled: s14 !== null,
       };
 
-      if (isFilled) {
-        totalWeightedScore14 += (groupScore14! * (weight / 100));
-      } else {
-        isStageComplete = false;
-        pendingGroups.push(groupKey);
-      }
+      if (s14 !== null) weightedSum += s14 * w;
+      else { complete = false; pendingGroups.push(groupKey); }
     }
 
-    // Syarat Publikasi Tahap: Semua kelompok penilai terisi
-    const isPublished = isStageComplete;
-    if (!isPublished) isAllStagesComplete = false;
+    const isPublished = complete && totalWeight > 0;
+    if (!isPublished) allStagesComplete = false;
 
-    const stageScore14 = isPublished ? totalWeightedScore14 : null;
-    const stageScore100 = stageScore14 !== null ? Math.round(stageScore14 * 25 * 100) / 100 : null;
+    const stageScore14 = isPublished ? weightedSum / totalWeight : null;
+    const stageWeight = FINAL_WEIGHTS.STAGE[st.id] ?? 0;
 
     stageResults[st.id] = {
-      stage: st.id,
+      stage: st.id as ProductionStage,
       label: st.name,
-      weight: stageWeights[st.id] || 0,
+      weight: stageWeight,
       isPublished,
       score14: stageScore14,
-      score100: stageScore100,
+      score100: stageScore14 !== null ? Math.round(stageScore14 * 25 * 100) / 100 : null,
       groups,
-      pendingGroups
+      pendingGroups,
     };
 
-    if (isPublished) {
-      rawFinalScore14 += (stageScore14! * (stageWeights[st.id] / 100));
-    }
+    if (stageScore14 !== null) rawFinal14 += stageScore14 * (stageWeight / 100);
   }
 
-  // C. Tambahkan Komponen Sistem (Deadline & Presensi)
-  rawFinalScore14 += (deadline.score * (deadlineWeight / 100));
-  rawFinalScore14 += (attendance.score * (attendanceWeight / 100));
+  // Penilaian pertunjukan khusus guru
+  if (teacherPerformance.isFilled) {
+    rawFinal14 += teacherPerformance.score14! * (FINAL_WEIGHTS.PERTUNJUKAN_GURU / 100);
+  } else {
+    pendingReasons.push('Guru belum mengisi penilaian pertunjukan.');
+  }
 
-  // D. Syarat Rilis Nilai Akhir
+  rawFinal14 += deadline.score * (FINAL_WEIGHTS.DEADLINE / 100);
+  rawFinal14 += attendance.score * (FINAL_WEIGHTS.ATTENDANCE / 100);
+
   const isProductionClosed = Boolean(stageConfig?.productionClosed);
-  const isFinalPublished = isAllStagesComplete && isProductionClosed;
+  const isFinalPublished = allStagesComplete && teacherPerformance.isFilled && isProductionClosed;
 
-  if (!isAllStagesComplete) pendingReasons.push("Ada tahapan yang penilaiannya belum lengkap.");
-  if (!isProductionClosed) pendingReasons.push("Guru belum menutup periode produksi.");
+  if (!allStagesComplete) pendingReasons.push('Ada tahapan yang penilaiannya belum lengkap.');
+  if (!isProductionClosed) pendingReasons.push('Guru belum menutup periode produksi.');
 
   return {
     student,
     stages: stageResults,
     deadline,
     attendance,
-    finalScore14: isFinalPublished ? Math.round(rawFinalScore14 * 100) / 100 : null,
-    finalScore100: isFinalPublished ? Math.round(rawFinalScore14 * 25 * 100) / 100 : null,
+    teacherPerformance,
+    finalScore14: isFinalPublished ? Math.round(rawFinal14 * 100) / 100 : null,
+    finalScore100: isFinalPublished ? Math.round(rawFinal14 * 25 * 100) / 100 : null,
     isFinalPublished,
-    pendingReasons
+    pendingReasons,
   };
-}
-
-// =====================================================
-// 5. HELPER: Menentukan Kategori Grup Penilai
-// =====================================================
-export function getGroupCategoryKey(targetRole: string, assessorRole: string): string {
-  const t = normalizeUserRole(targetRole);
-  const a = normalizeUserRole(assessorRole);
-
-  if (a === 'Guru Pengampu' || a === 'Admin' || a === 'Super Admin') return 'GURU';
-
-  // Cek Matriks Penilaian
-  const matrix = ASSESSMENT_MATRIX[t] || [];
-  for (const rel of matrix) {
-    if (rel.roles.includes(a)) {
-      return rel.category;
-    }
-  }
-  
-  return 'LAINNYA'; // Fallback
 }

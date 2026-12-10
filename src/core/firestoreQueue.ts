@@ -1,7 +1,7 @@
 // src/core/firestoreQueue.ts
-import { 
+import {
   getDocs, getDoc, setDoc, updateDoc, deleteDoc, writeBatch, onSnapshot,
-  Query, DocumentReference, DocumentData, Unsubscribe
+  Query, DocumentReference, DocumentData, Unsubscribe,
 } from 'firebase/firestore';
 
 class FirestoreQueue {
@@ -37,7 +37,7 @@ class FirestoreQueue {
 
     this.processing = true;
     const task = this.queue[0];
-    
+
     try {
       const result = await (task.write ? raceWrite(task.execute) : task.execute());
       this.queue.shift();
@@ -65,20 +65,45 @@ class FirestoreQueue {
   }
 }
 
-// Tulisan yang belum dikonfirmasi server dalam batas waktu tidak menahan antrian.
-// Firestore SDK tetap menyimpannya secara lokal dan menyinkronkannya nanti.
+// Tulisan yang belum dikonfirmasi server dalam batas waktu DIANGGAP GAGAL
+// (error deadline-exceeded), agar pemanggil bisa fallback ke cadangan Sheet.
+// Firestore SDK tetap menyimpan tulisan itu secara lokal dan menyinkronkannya nanti,
+// jadi penilaian yang sama bisa muncul di Sheet dan Firestore. Keduanya digabung
+// berdasarkan kunci logis (siswa + penilai + tahap) di sheetBackup.ts.
 const WRITE_WAIT_MS = 8000;
+
 function raceWrite(exec: () => Promise<any>): Promise<any> {
   const p = exec();
   return new Promise((resolve, reject) => {
-    let timedOut = false;
+    let settled = false;
+
     const timer = setTimeout(() => {
-      timedOut = true;
-      console.warn('[Antrian] Tulisan belum dikonfirmasi server; tersimpan lokal dan akan disinkronkan.');
-      resolve(undefined);
+      if (settled) return;
+      settled = true;
+      console.warn('[Antrian] Tulisan belum dikonfirmasi server dalam 8 detik. Dianggap gagal, cadangan dipakai.');
+      reject(Object.assign(new Error('Tulisan belum dikonfirmasi server (timeout)'), { code: 'deadline-exceeded' }));
     }, WRITE_WAIT_MS);
-    p.then(v => { clearTimeout(timer); resolve(v); },
-      e => { clearTimeout(timer); if (timedOut) console.error('[Antrian] Sinkronisasi gagal:', e); reject(e); });
+
+    p.then(
+      v => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve(v);
+        } else {
+          console.info('[Antrian] Tulisan tertunda akhirnya terkonfirmasi server.');
+        }
+      },
+      e => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          reject(e);
+        } else {
+          console.error('[Antrian] Sinkronisasi tulisan tertunda gagal:', e);
+        }
+      }
+    );
   });
 }
 
@@ -96,11 +121,10 @@ export const qWriteBatch = (db: any) => {
     set: (ref: any, data: any) => batch.set(ref, data),
     update: (ref: any, data: any) => batch.update(ref, data),
     delete: (ref: any) => batch.delete(ref),
-    commit: () => firestoreQueue.enqueue(() => batch.commit(), true)
+    commit: () => firestoreQueue.enqueue(() => batch.commit(), true),
   };
 };
 
-// ✅ FUNGSI qOnSnapshot YANG HILANG
 export function qOnSnapshot(
   target: any,
   onNext: (snapshot: any) => void,
@@ -119,7 +143,7 @@ export function qOnSnapshot(
         const msg = error?.message || '';
         const code = error?.code || '';
         const isRetryable = code === 'resource-exhausted' || code === 'unavailable' || msg.includes('quota');
-        
+
         if (isRetryable) {
           retries++;
           const delay = Math.min(3000 * Math.pow(2, retries), 60000);
