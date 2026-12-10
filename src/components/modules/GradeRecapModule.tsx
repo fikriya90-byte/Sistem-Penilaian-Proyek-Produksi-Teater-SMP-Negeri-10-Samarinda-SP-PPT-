@@ -1,16 +1,20 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   BarChart3, Download, Printer, Search, Filter, Users, Award,
   TrendingUp, AlertTriangle, RefreshCw, CheckCircle, XCircle,
   Clock, Star, ChevronDown, ChevronRight, FileSpreadsheet, Target,
-  Layers, Calendar, Info, Sigma, Eye, User as UserIcon,
+  Layers, Calendar, Info, Sigma, Eye, User as UserIcon, Link2, Upload, CloudDownload, Settings,
 } from 'lucide-react';
 import { useAuth } from '../../core/authContext';
-import { subscribeSheetAssessments, mergeAssessments } from '../../core/sheetBackup';
+import {
+  subscribeSheetAssessments, mergeAssessments, fetchSheetAssessments,
+  getSheetBackupUrl, saveSheetBackupUrl, syncSheetRowsToFirestore,
+  inferAssessorCategory, loadSharedSheetBackupUrl, assessmentLogicalKey,
+} from '../../core/sheetBackup';
 import { useToast } from '../common/Toast';
 import {
   STAGES, getPredikat, SCORE_SCALE, getAssessorWeights,
-  normalizeUserRole, isPemeranRole,
+  normalizeUserRole, isPemeranRole, ASSESSMENT_MATRIX,
 } from '../../core/constants';
 import {
   AssessmentRecord, UserProfile, AttendanceRecord, AttendanceSession,
@@ -70,13 +74,33 @@ interface StudentRecap {
   totalWeightFilled: number;
 }
 
+function getMatrixCategoryForWeight(targetRole: string, assessorRole: string): string {
+  const t = normalizeUserRole(targetRole);
+  const a = normalizeUserRole(assessorRole);
+  if (a === 'Guru Pengampu' || a === 'Guru Pembina' || a === 'Admin' || a === 'Super Admin') return 'GURU';
+  const matrix = ASSESSMENT_MATRIX[t] || [];
+  for (const rel of matrix) {
+    if (rel.roles.includes(a)) return rel.category;
+  }
+  return '';
+}
+
 function computeStageScore(
   assessments: AssessmentRecord[],
   studentId: string,
   stage: ProductionStage,
-  studentRole: string
+  studentRole: string,
+  studentName?: string,
+  unmatchedUidFallback?: boolean
 ): { score: number | null; categoryAvg: Record<AssessorCategory, number | null>; count: number } {
-  const recs = assessments.filter(a => a.studentId === studentId && a.stage === stage);
+  const normName = (studentName || '').trim().toLowerCase();
+  const recs = assessments.filter(a => {
+    if (a.stage !== stage) return false;
+    if (a.studentId === studentId) return true;
+    if (unmatchedUidFallback && normName && (a.studentName || '').trim().toLowerCase() === normName) return true;
+    return false;
+  });
+
   const categoryAvg: Record<AssessorCategory, number | null> = {
     GURU: null, ATASAN: null, REKAN: null, BAWAHAN: null,
   };
@@ -85,9 +109,21 @@ function computeStageScore(
   const byCat: Record<AssessorCategory, number[]> = {
     GURU: [], ATASAN: [], REKAN: [], BAWAHAN: [],
   };
+  const byMatrixKey: Record<string, number[]> = {};
+
   recs.forEach(r => {
-    const cat = ((r as any).assessorCategory as AssessorCategory) || 'REKAN';
-    if (byCat[cat]) byCat[cat].push(r.totalScore);
+    const scoreNum = Number(r.totalScore);
+    if (!Number.isFinite(scoreNum)) return;
+    const cat = inferAssessorCategory(
+      (r as any).assessorCategory,
+      r.assessorRole || '',
+      r.studentRole || studentRole
+    );
+    if (byCat[cat]) byCat[cat].push(scoreNum);
+
+    const mKey = getMatrixCategoryForWeight(studentRole, r.assessorRole || '') || cat;
+    if (!byMatrixKey[mKey]) byMatrixKey[mKey] = [];
+    byMatrixKey[mKey].push(scoreNum);
   });
 
   (Object.keys(byCat) as AssessorCategory[]).forEach(cat => {
@@ -99,14 +135,35 @@ function computeStageScore(
 
   const w = getAssessorWeights(normalizeUserRole(studentRole));
   let sum = 0, wSum = 0;
-  (Object.keys(categoryAvg) as AssessorCategory[]).forEach(cat => {
-    const avg = categoryAvg[cat];
-    const weight = w[cat as keyof typeof w];
-    if (avg !== null && weight > 0) { sum += avg * weight; wSum += weight; }
+  Object.entries(w).forEach(([key, weight]) => {
+    const arr = byMatrixKey[key];
+    if (arr && arr.length > 0 && weight > 0) {
+      const avg = arr.reduce((s, v) => s + v, 0) / arr.length;
+      sum += avg * weight;
+      wSum += weight;
+    }
   });
 
+  if (wSum === 0) {
+    (Object.keys(categoryAvg) as AssessorCategory[]).forEach(cat => {
+      const avg = categoryAvg[cat];
+      const weight = w[cat as keyof typeof w];
+      if (avg !== null && weight > 0) { sum += avg * weight; wSum += weight; }
+    });
+  }
+
+  let finalStageScore: number | null = null;
+  if (wSum > 0) {
+    finalStageScore = Math.round((sum / wSum) * 10) / 10;
+  } else {
+    const allScores = recs.map(r => Number(r.totalScore)).filter(n => Number.isFinite(n));
+    if (allScores.length > 0) {
+      finalStageScore = Math.round((allScores.reduce((s, v) => s + v, 0) / allScores.length) * 10) / 10;
+    }
+  }
+
   return {
-    score: wSum > 0 ? Math.round((sum / wSum) * 10) / 10 : null,
+    score: finalStageScore,
     categoryAvg,
     count: recs.length,
   };
@@ -211,14 +268,95 @@ export const GradeRecapModule: React.FC = () => {
   const [filterPredikat, setFilterPredikat] = useState<string>('ALL');
   const [expandedStudentId, setExpandedStudentId] = useState<string | null>(null);
 
+  // ✅ Status & konfigurasi Apps Script (Google Sheet)
+  const [sheetUrlInput, setSheetUrlInput] = useState<string>(() => getSheetBackupUrl());
+  const [showSheetConfig, setShowSheetConfig] = useState(false);
+  const [sheetLoading, setSheetLoading] = useState(false);
+  const [sheetSyncing, setSheetSyncing] = useState(false);
+  const [sheetError, setSheetError] = useState<string | null>(null);
+  const [lastSheetSync, setLastSheetSync] = useState<string | null>(null);
+
   // ✅ Auto-expand untuk siswa
   useEffect(() => {
     if (isStudent && user) setExpandedStudentId(user.uid);
   }, [isStudent, user]);
 
+  const handlePullFromSheet = useCallback(async (silent = false) => {
+    if (!activeClass) return;
+    if (!getSheetBackupUrl()) {
+      await loadSharedSheetBackupUrl();
+      setSheetUrlInput(getSheetBackupUrl());
+    }
+    if (!getSheetBackupUrl()) {
+      setSheetRows([]);
+      setSheetError('URL Apps Script belum diatur.');
+      if (!silent) showToast('Masukkan URL Web App Apps Script terlebih dahulu.', 'warning');
+      return;
+    }
+    setSheetLoading(true);
+    setSheetError(null);
+    try {
+      const rows = await fetchSheetAssessments(activeClass.id);
+      setSheetRows(rows as any);
+      setLastSheetSync(new Date().toLocaleTimeString('id-ID'));
+      if (!silent) {
+        showToast(`✅ Berhasil memuat ${rows.length} data nilai dari Apps Script (Google Sheet)!`, 'success');
+      }
+    } catch (err: any) {
+      const msg = err?.message || 'Gagal membaca data dari Apps Script';
+      setSheetError(msg);
+      if (!silent) showToast('Gagal menarik data Sheet: ' + msg, 'error');
+    } finally {
+      setSheetLoading(false);
+    }
+  }, [activeClass, showToast]);
+
+  const handleSaveSheetUrl = async () => {
+    try {
+      const saved = await saveSheetBackupUrl(sheetUrlInput, isGuruPengampu || isAdminRole);
+      setSheetUrlInput(saved);
+      setShowSheetConfig(false);
+      if (saved) {
+        showToast('URL Apps Script disimpan! Memuat data dari Google Sheet...', 'success');
+        await handlePullFromSheet(false);
+      } else {
+        setSheetRows([]);
+        setSheetError('URL Apps Script dihapus.');
+        showToast('URL Apps Script dihapus.', 'info');
+      }
+    } catch (err: any) {
+      showToast(err?.message || 'URL tidak valid', 'error');
+    }
+  };
+
+  const handleSyncSheetToFirestore = async () => {
+    if (sheetRows.length === 0) {
+      showToast('Belum ada data dari Apps Script untuk disinkronkan.', 'warning');
+      return;
+    }
+    setSheetSyncing(true);
+    try {
+      const res = await syncSheetRowsToFirestore(assessmentsFs as any[], sheetRows as any[]);
+      if (res.synced > 0) {
+        showToast(`✅ ${res.synced} nilai dari Sheet berhasil dipulihkan ke Firestore! (${res.skipped} sudah sama)`, 'success');
+      } else if (res.failed > 0) {
+        showToast(`Gagal memulihkan ${res.failed} nilai ke Firestore.`, 'error');
+      } else {
+        showToast('Semua data Sheet sudah sinkron dengan Firestore.', 'info');
+      }
+    } catch (err: any) {
+      showToast('Gagal sinkron ke Firestore: ' + (err?.message || 'Unknown'), 'error');
+    } finally {
+      setSheetSyncing(false);
+    }
+  };
+
   useEffect(() => {
     if (!activeClass) return;
     setLoading(true);
+    loadSharedSheetBackupUrl().then(url => {
+      if (url) setSheetUrlInput(url);
+    }).catch(() => {});
 
     fetchUsersByClass(activeClass.id).then(u => {
       setUsers(u.filter(x =>
@@ -228,7 +366,17 @@ export const GradeRecapModule: React.FC = () => {
     });
 
     const u1 = subscribeAssessments(activeClass.id, setAssessments);
-    const uSheet = subscribeSheetAssessments(activeClass.id, rows => setSheetRows(rows as any), () => { /* Sheet belum diisi: abaikan */ });
+    const uSheet = subscribeSheetAssessments(
+      activeClass.id,
+      rows => {
+        setSheetRows(rows as any);
+        setSheetError(null);
+        if (getSheetBackupUrl()) setLastSheetSync(new Date().toLocaleTimeString('id-ID'));
+      },
+      err => {
+        setSheetError(err?.message || 'Gagal membaca data dari Apps Script');
+      }
+    );
     const u2 = subscribeAttendanceSessions(activeClass.id, setSessions);
     const u3 = subscribeAllAttendanceRecords(activeClass.id, setAttRecords);
     const u4 = subscribeDeadlinesByClass(activeClass.id, setDeadlines);
@@ -237,6 +385,21 @@ export const GradeRecapModule: React.FC = () => {
     const t = setTimeout(() => setLoading(false), 1500);
     return () => { u1(); uSheet(); u2(); u3(); u4(); u5(); clearTimeout(t); };
   }, [activeClass]);
+
+  const sheetOnlyPendingCount = useMemo(() => {
+    const fsKeys = new Set((assessmentsFs as any[]).map(r => assessmentLogicalKey({ ...r, studentId: r.studentId, assessorId: r.assessorId, stage: r.stage })));
+    return (sheetRows as any[]).filter(r => !fsKeys.has(assessmentLogicalKey(r))).length;
+  }, [assessmentsFs, sheetRows]);
+
+  const userIdsSet = useMemo(() => new Set(users.map(u => u.uid)), [users]);
+  const duplicateNamesSet = useMemo(() => {
+    const counts = new Map<string, number>();
+    users.forEach(u => {
+      const n = (u.displayName || '').trim().toLowerCase();
+      if (n) counts.set(n, (counts.get(n) || 0) + 1);
+    });
+    return new Set([...counts.entries()].filter(([, c]) => c > 1).map(([n]) => n));
+  }, [users]);
 
   // ═══════════════════════════════════════════════════════
   // KOMPUTASI RECAP
@@ -250,8 +413,18 @@ export const GradeRecapModule: React.FC = () => {
         PASCA: createEmptyStageDetail(),
       };
 
+      const normName = (u.displayName || '').trim().toLowerCase();
+      const canUseNameFallback = Boolean(normName) && !duplicateNamesSet.has(normName);
+      const relevantAssessments = assessments.filter(a => {
+        if (a.studentId === u.uid) return true;
+        if (canUseNameFallback && !userIdsSet.has(a.studentId) && (a.studentName || '').trim().toLowerCase() === normName) {
+          return true;
+        }
+        return false;
+      });
+
       STAGES.forEach(s => {
-        const stageScoreData = computeStageScore(assessments, u.uid, s.id, u.role);
+        const stageScoreData = computeStageScore(relevantAssessments, u.uid, s.id, u.role, u.displayName, canUseNameFallback);
         const attendance = computeAttendanceForStage(u.uid, s.id, sessions, attRecords);
         const task = computeTaskForStage(u, s.id, deadlines, submissions);
 
@@ -295,7 +468,7 @@ export const GradeRecapModule: React.FC = () => {
       if (b.stagesWithData === 0 && a.stagesWithData > 0) return -1;
       return b.accumulatedScore - a.accumulatedScore;
     });
-  }, [users, assessments, sessions, attRecords, deadlines, submissions]);
+  }, [users, assessments, sessions, attRecords, deadlines, submissions, userIdsSet, duplicateNamesSet]);
 
   // Untuk staff: filter lengkap
   const filteredRecap = useMemo(() => {
@@ -725,13 +898,121 @@ export const GradeRecapModule: React.FC = () => {
               className="px-4 py-2.5 rounded-xl bg-white text-indigo-900 hover:bg-indigo-50 font-bold text-xs flex items-center gap-2 shadow-lg">
               <Printer className="w-4 h-4" /> Cetak / PDF
             </button>
-            <button onClick={() => window.location.reload()}
-              className="px-3 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-white font-bold text-xs flex items-center gap-1.5">
-              <RefreshCw className="w-3.5 h-3.5" /> Refresh
+            <button onClick={() => handlePullFromSheet(false)} disabled={sheetLoading}
+              className="px-3 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-white font-bold text-xs flex items-center gap-1.5 disabled:opacity-50">
+              <RefreshCw className={`w-3.5 h-3.5 ${sheetLoading ? 'animate-spin' : ''}`} />
+              {sheetLoading ? 'Menarik...' : 'Tarik Nilai Sheet'}
             </button>
           </div>
         </div>
       </div>
+
+      {/* PANEL SUMBER DATA & APPS SCRIPT (GOOGLE SHEET) — STAFF */}
+      {!isStudent && (
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border-2 border-emerald-200 dark:border-emerald-500/30 shadow-sm space-y-3 print:hidden">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <div className="p-2.5 rounded-xl bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 shrink-0">
+                <CloudDownload className="w-5 h-5" />
+              </div>
+              <div className="text-xs">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="font-black text-slate-900 dark:text-white">Integrasi Apps Script (Google Sheet)</span>
+                  {getSheetBackupUrl() ? (
+                    sheetError ? (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 border border-rose-300">
+                        Gangguan Koneksi
+                      </span>
+                    ) : (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 border border-emerald-300">
+                        Terhubung{lastSheetSync ? ` • ${lastSheetSync}` : ''}
+                      </span>
+                    )
+                  ) : (
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300">
+                      URL Apps Script Belum Diatur
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-1">
+                  Firestore: <strong>{assessmentsFs.length}</strong> nilai • Google Sheet: <strong>{sheetRows.length}</strong> nilai • Total Gabungan: <strong>{assessments.length}</strong> nilai
+                  {sheetOnlyPendingCount > 0 && (
+                    <span className="text-amber-700 dark:text-amber-300 font-bold ml-1">
+                      ({sheetOnlyPendingCount} nilai dari Sheet belum ada di Firestore)
+                    </span>
+                  )}
+                </p>
+                {sheetError && getSheetBackupUrl() && (
+                  <p className="text-[11px] text-rose-600 dark:text-rose-400 mt-1 font-semibold">
+                    ⚠️ {sheetError}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={() => handlePullFromSheet(false)}
+                disabled={sheetLoading}
+                className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1.5 disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${sheetLoading ? 'animate-spin' : ''}`} />
+                Tarik Ulang
+              </button>
+              {sheetRows.length > 0 && (isGuruPengampu || isAdminRole) && (
+                <button
+                  type="button"
+                  onClick={handleSyncSheetToFirestore}
+                  disabled={sheetSyncing}
+                  className="px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <Upload className={`w-3.5 h-3.5 ${sheetSyncing ? 'animate-pulse' : ''}`} />
+                  {sheetSyncing ? 'Menyinkronkan...' : 'Pulihkan ke Firestore'}
+                </button>
+              )}
+              {(isGuruPengampu || isAdminRole) && (
+                <button
+                  type="button"
+                  onClick={() => { setSheetUrlInput(getSheetBackupUrl()); setShowSheetConfig(v => !v); }}
+                  className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs flex items-center gap-1.5 border border-slate-200 dark:border-slate-700"
+                >
+                  <Settings className="w-3.5 h-3.5" />
+                  {showSheetConfig ? 'Tutup Pengaturan' : 'Atur URL Apps Script'}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {(showSheetConfig || (!getSheetBackupUrl() && (isGuruPengampu || isAdminRole))) && (
+            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-2">
+              <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                <Link2 className="w-3.5 h-3.5 text-emerald-600" />
+                URL Web App Google Apps Script (`.../exec`)
+              </label>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="url"
+                  value={sheetUrlInput}
+                  onChange={e => setSheetUrlInput(e.target.value)}
+                  placeholder="https://script.google.com/macros/s/.../exec"
+                  className="flex-1 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs font-mono text-slate-800 dark:text-white"
+                />
+                <button
+                  type="button"
+                  onClick={handleSaveSheetUrl}
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shrink-0"
+                >
+                  Simpan & Tarik Data
+                </button>
+              </div>
+              <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                Pastikan Apps Script sudah di-deploy sebagai <strong>Web App</strong> dengan akses <strong>Anyone</strong>. URL ini akan dibagikan otomatis ke akun guru & siswa kelas.
+              </p>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* INFO AKUMULASI */}
       <div className="p-4 rounded-2xl bg-gradient-to-r from-indigo-50 to-purple-50 dark:from-indigo-500/10 dark:to-purple-500/10 border-2 border-indigo-200 dark:border-indigo-500/40 flex items-start gap-3 print:hidden">

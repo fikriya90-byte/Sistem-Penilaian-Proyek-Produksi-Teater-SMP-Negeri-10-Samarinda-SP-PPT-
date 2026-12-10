@@ -3,7 +3,7 @@ import {
   collection, deleteDoc, doc, getDoc, getDocs, onSnapshot, query,
   setDoc, updateDoc, where, writeBatch,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../core/firebase';
+import { auth, db, handleFirestoreError, OperationType } from '../core/firebase';
 import {
   AssessmentRecord, AttendanceRecord, AttendanceSession, AuditLogItem,
   BroadcastMessage, ClassRoom, ProductionDocument, ProductionProject,
@@ -161,6 +161,13 @@ export async function updateUserProfile(uid: string, data: Partial<UserProfile>)
 const CLASSES_CACHE_KEY = 'spppt-classes-cache';
 
 export async function fetchClasses(): Promise<ClassRoom[]> {
+  if (!auth.currentUser) {
+    try {
+      const cached = localStorage.getItem(CLASSES_CACHE_KEY);
+      if (cached) return JSON.parse(cached) as ClassRoom[];
+    } catch { /* abaikan */ }
+    return [];
+  }
   try {
     const snap = await getDocs(collection(db, 'classes'));
     const list = snap.docs.map(d => ({ ...d.data(), id: d.id } as ClassRoom)).sort((a, b) => (a.name || '').localeCompare(b.name || ''));

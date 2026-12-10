@@ -10,7 +10,7 @@ import { AssessmentRecord, ProductionStage, UserProfile } from '../../core/types
 import { fetchUsersByClass, fetchAllUsers, recordAuditLog } from '../../services/firestoreService';
 import { collection, query, where, doc } from 'firebase/firestore';
 import { qOnSnapshot, qSetDoc } from '../../core/firestoreQueue';
-import { saveAssessmentWithBackup, fetchSheetConfig, subscribeSheetAssessments, mergeAssessments } from '../../core/sheetBackup'; // ✅ GUNAKAN ANTRIAN
+import { saveAssessmentWithBackup, fetchSheetConfig, subscribeSheetAssessments, mergeAssessments, inferAssessorCategory } from '../../core/sheetBackup'; // ✅ GUNAKAN ANTRIAN
 import { db } from '../../core/firebase';
 import { useToast } from '../common/Toast';
 import { exportMultiSheetXLSX } from '../../utils/exportXLSX';
@@ -206,6 +206,7 @@ export const AssessmentModule: React.FC = () => {
         assessorId: user.uid,
         assessorName: user.displayName,
         assessorRole: user.role,
+        assessorCategory: inferAssessorCategory(undefined, user.role, selectedStudent.role),
         assessorType: 'REKAN', // dibaca aturan Firestore untuk izin penilaian antar-peran
         stage: selectedStage,
         scores: studentDraft, // { p1: 4, p2: 3, p3: 2 }

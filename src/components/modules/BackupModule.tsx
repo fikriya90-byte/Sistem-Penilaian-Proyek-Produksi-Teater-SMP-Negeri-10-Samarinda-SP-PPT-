@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Database, Download, Upload, ShieldCheck, AlertTriangle, CheckCircle,
-  HardDrive, RefreshCw, X,
+  HardDrive, RefreshCw, X, CloudDownload, Link2,
 } from 'lucide-react';
 import { useAuth } from '../../core/authContext';
 import { useToast } from '../common/Toast';
@@ -9,6 +9,12 @@ import {
   createBackup, downloadBackupJSON, restoreBackup, validateBackupFile, BackupData,
 } from '../../utils/backupRestore';
 import { recordAuditLog } from '../../services/firestoreService';
+import {
+  getSheetBackupUrl, saveSheetBackupUrl, fetchSheetAssessments,
+  syncSheetRowsToFirestore, loadSharedSheetBackupUrl,
+} from '../../core/sheetBackup';
+import { collection, getDocs, query, where } from 'firebase/firestore';
+import { db } from '../../core/firebase';
 
 export const BackupModule: React.FC = () => {
   const { user, activeClass, isGuruPengampu, isAdminRole } = useAuth();
@@ -17,6 +23,16 @@ export const BackupModule: React.FC = () => {
   const [isRestoring, setIsRestoring] = useState(false);
   const [restoreData, setRestoreData] = useState<BackupData | null>(null);
   const [isConfirmOpen, setIsConfirmOpen] = useState(false);
+
+  const [sheetUrl, setSheetUrl] = useState(() => getSheetBackupUrl());
+  const [sheetStatus, setSheetStatus] = useState<{ count: number | null; error: string | null }>({ count: null, error: null });
+  const [isSyncingSheet, setIsSyncingSheet] = useState(false);
+
+  useEffect(() => {
+    loadSharedSheetBackupUrl().then(url => {
+      if (url) setSheetUrl(url);
+    }).catch(() => {});
+  }, []);
 
   const canAccess = isGuruPengampu || isAdminRole;
 
@@ -91,6 +107,61 @@ export const BackupModule: React.FC = () => {
     }
   };
 
+  const handleSaveAndPullSheet = async () => {
+    if (!activeClass) return;
+    setIsSyncingSheet(true);
+    setSheetStatus({ count: null, error: null });
+    try {
+      const saved = await saveSheetBackupUrl(sheetUrl, true);
+      setSheetUrl(saved);
+      if (!saved) {
+        showToast('URL Apps Script dihapus.', 'info');
+        return;
+      }
+      const rows = await fetchSheetAssessments(activeClass.id);
+      setSheetStatus({ count: rows.length, error: null });
+      showToast(`✅ Terhubung! Ditemukan ${rows.length} data nilai di Google Sheet untuk kelas ${activeClass.name}.`, 'success');
+    } catch (err: any) {
+      const msg = err?.message || 'Gagal terhubung ke Apps Script';
+      setSheetStatus({ count: null, error: msg });
+      showToast('Gagal: ' + msg, 'error');
+    } finally {
+      setIsSyncingSheet(false);
+    }
+  };
+
+  const handleRestoreSheetToFirestore = async () => {
+    if (!activeClass || !user) return;
+    setIsSyncingSheet(true);
+    try {
+      const rows = await fetchSheetAssessments(activeClass.id);
+      if (rows.length === 0) {
+        showToast('Tidak ada data nilai di Google Sheet untuk kelas ini.', 'warning');
+        return;
+      }
+      const snap = await getDocs(query(collection(db, 'assessments'), where('classId', '==', activeClass.id)));
+      const fsRows = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+      const res = await syncSheetRowsToFirestore(fsRows, rows);
+      await recordAuditLog({
+        userId: user.uid,
+        userName: user.displayName,
+        role: user.role,
+        action: 'UPDATE',
+        targetType: 'SheetRestore',
+        targetId: activeClass.id,
+        details: `Pulihkan ${res.synced} nilai dari Google Sheet ke Firestore`,
+      });
+      setSheetStatus({ count: rows.length, error: null });
+      showToast(`✅ ${res.synced} nilai dipulihkan ke Firestore (${res.skipped} sudah ada, ${res.failed} gagal).`, 'success');
+    } catch (err: any) {
+      const msg = err?.message || 'Gagal memulihkan dari Sheet';
+      setSheetStatus({ count: null, error: msg });
+      showToast('Gagal: ' + msg, 'error');
+    } finally {
+      setIsSyncingSheet(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="p-6 rounded-3xl bg-gradient-to-r from-slate-900 via-slate-800 to-indigo-950 text-white shadow-xl border border-indigo-500/20">
@@ -141,6 +212,66 @@ export const BackupModule: React.FC = () => {
             <input type="file" accept=".json" className="hidden" onChange={handleFileSelect} disabled={isRestoring} />
             {isRestoring ? <><RefreshCw className="w-4 h-4 animate-spin" /> Sedang restore...</> : <><Upload className="w-4 h-4" /> Pilih File Backup</>}
           </label>
+        </div>
+      </div>
+
+      {/* INTEGRASI APPS SCRIPT / GOOGLE SHEET */}
+      <div className="p-6 rounded-3xl bg-white dark:bg-slate-900 border-2 border-indigo-200 dark:border-indigo-500/30 shadow-sm space-y-4">
+        <div className="flex items-center gap-3">
+          <div className="p-3 rounded-2xl bg-indigo-600 text-white">
+            <CloudDownload className="w-6 h-6" />
+          </div>
+          <div>
+            <h3 className="text-base font-extrabold text-slate-900 dark:text-white">Sinkronisasi Nilai dari Apps Script (Google Sheet)</h3>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Panggil kembali data penilaian dari Google Sheet untuk Rekap Nilai atau pulihkan ke Firestore
+            </p>
+          </div>
+        </div>
+
+        <div className="space-y-2">
+          <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+            <Link2 className="w-3.5 h-3.5 text-indigo-600" /> URL Web App Apps Script (`.../exec`)
+          </label>
+          <input
+            type="url"
+            value={sheetUrl}
+            onChange={(e) => setSheetUrl(e.target.value)}
+            placeholder="https://script.google.com/macros/s/.../exec"
+            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-mono text-slate-800 dark:text-white"
+          />
+        </div>
+
+        {sheetStatus.error && (
+          <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 text-xs text-rose-700 dark:text-rose-300">
+            ⚠️ {sheetStatus.error}
+          </div>
+        )}
+        {sheetStatus.count !== null && !sheetStatus.error && (
+          <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30 text-xs text-emerald-800 dark:text-emerald-300 font-semibold">
+            ✅ Ditemukan <strong>{sheetStatus.count}</strong> data penilaian di Google Sheet untuk kelas {activeClass?.name}.
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <button
+            type="button"
+            onClick={handleSaveAndPullSheet}
+            disabled={isSyncingSheet || !activeClass}
+            className="py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs shadow-md disabled:opacity-50 flex items-center justify-center gap-2"
+          >
+            <RefreshCw className={`w-4 h-4 ${isSyncingSheet ? 'animate-spin' : ''}`} />
+            Simpan URL & Cek Data Sheet
+          </button>
+          <button
+            type="button"
+            onClick={handleRestoreSheetToFirestore}
+            disabled={isSyncingSheet || !activeClass || !sheetUrl.trim()}
+            className="py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-md disabled:opacity-50 flex items-center justify-center gap-2"
+          >
+            <Upload className="w-4 h-4" />
+            Pulihkan Nilai Sheet ke Firestore
+          </button>
         </div>
       </div>
 

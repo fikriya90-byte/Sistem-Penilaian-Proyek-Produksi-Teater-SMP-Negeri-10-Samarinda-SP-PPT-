@@ -18,6 +18,7 @@ import {
 } from '../../services/firestoreService';
 import { doc, collection, setDoc } from 'firebase/firestore';
 import { db } from '../../core/firebase';
+import { subscribeSheetAssessments, mergeAssessments } from '../../core/sheetBackup';
 
 interface DashboardModuleProps {
   onNavigate: (module: string) => void;
@@ -32,7 +33,12 @@ function useDashboardData() {
   const [deadlineSubs, setDeadlineSubs] = useState<any[]>([]);
   const [schedules, setSchedules] = useState<ScheduleEvent[]>([]);
   const [sessions, setSessions] = useState<AttendanceSession[]>([]);
-  const [assessments, setAssessments] = useState<AssessmentRecord[]>([]);
+  const [assessmentsFs, setAssessmentsFs] = useState<AssessmentRecord[]>([]);
+  const [sheetAssessments, setSheetAssessments] = useState<AssessmentRecord[]>([]);
+  const assessments = React.useMemo(
+    () => mergeAssessments(assessmentsFs as any[], sheetAssessments as any[]) as AssessmentRecord[],
+    [assessmentsFs, sheetAssessments]
+  );
   const [users, setUsers] = useState<UserProfile[]>([]);
 
   useEffect(() => {
@@ -41,9 +47,10 @@ function useDashboardData() {
     const u2 = subscribeDeadlineSubmissionsByClass(activeClass.id, setDeadlineSubs);
     const u3 = subscribeSchedules(activeClass.id, setSchedules);
     const u4 = subscribeAttendanceSessions(activeClass.id, setSessions);
-    const u5 = subscribeAssessments(activeClass.id, setAssessments);
+    const u5 = subscribeAssessments(activeClass.id, setAssessmentsFs);
+    const uSheet = subscribeSheetAssessments(activeClass.id, rows => setSheetAssessments(rows as any), () => {});
     fetchUsersByClass(activeClass.id).then(setUsers);
-    return () => { u1(); u2(); u3(); u4(); u5(); };
+    return () => { u1(); u2(); u3(); u4(); u5(); uSheet(); };
   }, [activeClass]);
 
   // Helper: cek apakah deadline untuk user ini

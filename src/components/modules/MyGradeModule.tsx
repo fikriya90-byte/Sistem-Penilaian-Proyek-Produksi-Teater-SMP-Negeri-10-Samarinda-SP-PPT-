@@ -21,6 +21,7 @@ import { subscribeAssessments } from '../../services/firestoreService';
 import { collection, query, where, onSnapshot, doc } from 'firebase/firestore';
 import { db } from '../../core/firebase';
 import { exportMultiSheetXLSX } from '../../utils/exportXLSX';
+import { subscribeSheetAssessments, mergeAssessments, fetchSheetConfig } from '../../core/sheetBackup';
 
 // ✅ FIX: Definisikan tipe dengan aman
 type AssessorCategory = 'GURU' | 'ATASAN' | 'REKAN' | 'BAWAHAN';
@@ -102,7 +103,12 @@ function formatDuration(ms: number): string {
 export const MyGradeModule: React.FC = () => {
   const { user, activeClass, isGuruPengampu, isAdminRole } = useAuth();
   const { showToast } = useToast();
-  const [assessments, setAssessments] = useState<AssessmentRecord[]>([]);
+  const [assessmentsFs, setAssessmentsFs] = useState<AssessmentRecord[]>([]);
+  const [sheetAssessments, setSheetAssessments] = useState<AssessmentRecord[]>([]);
+  const assessments = React.useMemo(
+    () => mergeAssessments(assessmentsFs as any[], sheetAssessments as any[]) as AssessmentRecord[],
+    [assessmentsFs, sheetAssessments]
+  );
   const [classmates, setClassmates] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedStage, setSelectedStage] = useState<ProductionStage>('PELAKSANAAN');
@@ -119,23 +125,42 @@ export const MyGradeModule: React.FC = () => {
   useEffect(() => {
     if (!activeClass || !user) return;
     const unsub = subscribeAssessments(activeClass.id, (records) => {
-      setAssessments(records);
+      setAssessmentsFs(records);
       setLoading(false);
     });
-    return () => unsub();
+    const unsubSheet = subscribeSheetAssessments(
+      activeClass.id,
+      rows => {
+        setSheetAssessments(rows as any);
+        setLoading(false);
+      },
+      () => {}
+    );
+    const t = setTimeout(() => setLoading(false), 2000);
+    return () => { unsub(); unsubSheet(); clearTimeout(t); };
   }, [activeClass, user]);
 
   useEffect(() => {
     if (!activeClass) return;
+    let gotCfg = false;
+    const fallbackTimer = setTimeout(() => {
+      if (gotCfg) return;
+      fetchSheetConfig(activeClass.id).then(cfg => {
+        if (gotCfg || !cfg) return;
+        setStageConfig(cfg);
+        if (cfg.currentStage) setSelectedStage(cfg.currentStage as ProductionStage);
+      }).catch(() => {});
+    }, 4000);
     const ref = doc(db, 'classes', activeClass.id, 'config', 'stageManager');
     const unsub = onSnapshot(ref, snap => {
+      gotCfg = true;
       if (snap.exists()) {
         const data = snap.data();
         setStageConfig(data);
         if (data.currentStage) setSelectedStage(data.currentStage);
       }
     });
-    return () => unsub();
+    return () => { clearTimeout(fallbackTimer); unsub(); };
   }, [activeClass]);
 
   useEffect(() => {

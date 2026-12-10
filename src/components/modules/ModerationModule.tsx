@@ -10,6 +10,7 @@ import { AssessmentRecord } from '../../core/types';
 import {
   subscribeAssessments, subscribeAssessmentHistory, recordAuditLog,
 } from '../../services/firestoreService';
+import { subscribeSheetAssessments, mergeAssessments } from '../../core/sheetBackup';
 
 interface Anomaly {
   type: string;
@@ -21,16 +22,22 @@ export const ModerationModule: React.FC = () => {
   const { user, activeClass, isGuruPengampu, isAdminRole } = useAuth();
   const { showToast } = useToast();
 
-  const [assessments, setAssessments] = useState<AssessmentRecord[]>([]);
+  const [assessmentsFs, setAssessmentsFs] = useState<AssessmentRecord[]>([]);
+  const [sheetRows, setSheetRows] = useState<AssessmentRecord[]>([]);
+  const assessments = React.useMemo(
+    () => mergeAssessments(assessmentsFs as any[], sheetRows as any[]) as AssessmentRecord[],
+    [assessmentsFs, sheetRows]
+  );
   const [history, setHistory] = useState<any[]>([]);
   const [activeTab, setActiveTab] = useState<'anomali' | 'semua' | 'history'>('anomali');
   const [searchQuery, setSearchQuery] = useState('');
 
   useEffect(() => {
     if (!activeClass) return;
-    const unsub1 = subscribeAssessments(activeClass.id, setAssessments);
+    const unsub1 = subscribeAssessments(activeClass.id, setAssessmentsFs);
+    const unsubSheet = subscribeSheetAssessments(activeClass.id, rows => setSheetRows(rows as any), () => {});
     const unsub2 = subscribeAssessmentHistory(activeClass.id, setHistory);
-    return () => { unsub1(); unsub2(); };
+    return () => { unsub1(); unsubSheet(); unsub2(); };
   }, [activeClass]);
 
   const detectAnomalies = (rec: AssessmentRecord): Anomaly[] => {

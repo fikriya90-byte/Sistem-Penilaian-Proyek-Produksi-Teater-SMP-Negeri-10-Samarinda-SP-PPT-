@@ -18,6 +18,7 @@ import {
 import { doc, collection, setDoc, query, where, onSnapshot } from 'firebase/firestore';
 import { db } from '../../core/firebase';
 import { useToast } from '../common/Toast';
+import { subscribeSheetAssessments, mergeAssessments } from '../../core/sheetBackup';
 
 interface RoleDashboardProps {
   onNavigate: (module: string) => void;
@@ -28,7 +29,12 @@ function useDashboardData() {
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [schedules, setSchedules] = useState<ScheduleEvent[]>([]);
   const [sessions, setSessions] = useState<AttendanceSession[]>([]);
-  const [assessments, setAssessments] = useState<AssessmentRecord[]>([]);
+  const [assessmentsFs, setAssessmentsFs] = useState<AssessmentRecord[]>([]);
+  const [sheetAssessments, setSheetAssessments] = useState<AssessmentRecord[]>([]);
+  const assessments = React.useMemo(
+    () => mergeAssessments(assessmentsFs as any[], sheetAssessments as any[]) as AssessmentRecord[],
+    [assessmentsFs, sheetAssessments]
+  );
   const [users, setUsers] = useState<UserProfile[]>([]);
 
   useEffect(() => {
@@ -36,9 +42,10 @@ function useDashboardData() {
     const u1 = subscribeTasksByClass(activeClass.id, setTasks);
     const u2 = subscribeSchedules(activeClass.id, setSchedules);
     const u3 = subscribeAttendanceSessions(activeClass.id, setSessions);
-    const u4 = subscribeAssessments(activeClass.id, setAssessments);
+    const u4 = subscribeAssessments(activeClass.id, setAssessmentsFs);
+    const uSheet = subscribeSheetAssessments(activeClass.id, rows => setSheetAssessments(rows as any), () => {});
     fetchUsersByClass(activeClass.id).then(setUsers);
-    return () => { u1(); u2(); u3(); u4(); };
+    return () => { u1(); u2(); u3(); u4(); uSheet(); };
   }, [activeClass]);
 
   return { tasks, schedules, sessions, assessments, users };

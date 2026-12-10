@@ -1,6 +1,6 @@
 // src/core/seedData.ts
 import { doc, getDoc, getDocs, collection, setDoc, writeBatch } from 'firebase/firestore';
-import { db } from './firebase';
+import { auth, db } from './firebase';
 import {
   AttendanceSession,
   ClassRoom,
@@ -302,6 +302,8 @@ export const DEMO_ATTENDANCE: AttendanceSession[] = [];
 // ============================================================
 export async function checkAndSeedDatabase(): Promise<void> {
   try {
+    if (!auth.currentUser) return;
+
     // 1. Cek flag di localStorage
     const flagExists = (() => {
       try { return localStorage.getItem(SEED_FLAG_KEY) === 'done'; }

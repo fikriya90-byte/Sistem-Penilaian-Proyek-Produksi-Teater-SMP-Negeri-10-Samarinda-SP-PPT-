@@ -10,7 +10,7 @@ import { fetchClasses, fetchUserProfile, recordAuditLog, notifyTeachers } from '
 import { doc, increment, getDoc } from 'firebase/firestore';
 import { qSetDoc, qUpdateDoc } from './firestoreQueue'; 
 import { TEACHER_INVITE_CODE, getDivisionFromRole, normalizeUserRole, getAssessmentMatrix } from './constants';
-import { lookupClassByCodePublic } from './sheetBackup';
+import { lookupClassByCodePublic, loadSharedSheetBackupUrl } from './sheetBackup';
 
 // Profil terakhir dari cache lokal, berapa pun umurnya (dipakai saat server tidak bisa dihubungi).
 function readAnyProfileCache(uid: string): UserProfile | null {
@@ -95,17 +95,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   useEffect(() => {
     let isMounted = true;
 
-    const init = async () => {
-      try {
-        await checkAndSeedDatabase();
-        const clsList = await fetchClasses();
-        if (isMounted && clsList) setClasses(clsList);
-      } catch (err) {
-        console.warn('Init error (non-fatal):', err);
-      }
-    };
-    init();
-
     const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
       if (!isMounted) return;
 
@@ -148,6 +137,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (profile) {
           const fixedProfile = await autoFillDivision(profile);
           if (isMounted) setUser(fixedProfile);
+          loadSharedSheetBackupUrl().catch(() => {});
+
+          try {
+            if (['Guru Pengampu', 'Guru Pembina', 'Admin', 'Super Admin'].includes(fixedProfile.role)) {
+              await checkAndSeedDatabase();
+            }
+            const clsList = await fetchClasses();
+            if (isMounted && clsList) setClasses(clsList);
+          } catch (err) {
+            console.warn('Init classes error (non-fatal):', err);
+          }
         } else {
           if (!fetchFailed) {
             console.warn('Profil tidak ditemukan untuk UID:', fbUser.uid);
@@ -162,6 +162,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (isMounted) {
           setUser(null);
           _setActiveClass(null);
+          try {
+            const cachedCls = await fetchClasses();
+            if (isMounted) setClasses(cachedCls);
+          } catch {
+            /* ignore */
+          }
         }
       }
 
