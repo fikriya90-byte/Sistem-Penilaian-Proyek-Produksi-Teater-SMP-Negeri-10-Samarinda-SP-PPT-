@@ -530,7 +530,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setLoading(false);
   };
 
-  const role = user?.role || 'Pemeran';
+  const role = (user?.role === 'Guru Pembina' ? 'Guru Pengampu' : user?.role) || 'Pemeran';
   const isGuruPengampu = role === 'Guru Pengampu';
   const isAdminRole = role === 'Admin' || role === 'Super Admin';
   const isTeacher = isGuruPengampu || isAdminRole;
