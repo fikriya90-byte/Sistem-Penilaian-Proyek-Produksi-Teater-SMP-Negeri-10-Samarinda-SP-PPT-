@@ -5,14 +5,14 @@ import {
 } from 'firebase/firestore';
 
 class FirestoreQueue {
-  public queue: Array<{ execute: () => Promise<any>; resolve: any; reject: any; retries: number }> = [];
+  public queue: Array<{ execute: () => Promise<any>; resolve: any; reject: any; retries: number; write: boolean }> = [];
   private processing = false;
   private pauseUntil = 0;
   private listeners: ((count: number) => void)[] = [];
 
-  enqueue<T>(fn: () => Promise<T>): Promise<T> {
+  enqueue<T>(fn: () => Promise<T>, write = false): Promise<T> {
     return new Promise((resolve, reject) => {
-      this.queue.push({ execute: fn, resolve, reject, retries: 0 });
+      this.queue.push({ execute: fn, resolve, reject, retries: 0, write });
       this.notify();
       this.process();
     });
@@ -39,7 +39,7 @@ class FirestoreQueue {
     const task = this.queue[0];
     
     try {
-      const result = await task.execute();
+      const result = await (task.write ? raceWrite(task.execute) : task.execute());
       this.queue.shift();
       task.resolve(result);
       this.notify();
@@ -65,13 +65,30 @@ class FirestoreQueue {
   }
 }
 
+// Tulisan yang belum dikonfirmasi server dalam batas waktu tidak menahan antrian.
+// Firestore SDK tetap menyimpannya secara lokal dan menyinkronkannya nanti.
+const WRITE_WAIT_MS = 8000;
+function raceWrite(exec: () => Promise<any>): Promise<any> {
+  const p = exec();
+  return new Promise((resolve, reject) => {
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      console.warn('[Antrian] Tulisan belum dikonfirmasi server; tersimpan lokal dan akan disinkronkan.');
+      resolve(undefined);
+    }, WRITE_WAIT_MS);
+    p.then(v => { clearTimeout(timer); resolve(v); },
+      e => { clearTimeout(timer); if (timedOut) console.error('[Antrian] Sinkronisasi gagal:', e); reject(e); });
+  });
+}
+
 export const firestoreQueue = new FirestoreQueue();
 
 export const qGetDocs = (q: any) => firestoreQueue.enqueue(() => getDocs(q));
 export const qGetDoc = (ref: any) => firestoreQueue.enqueue(() => getDoc(ref));
-export const qSetDoc = (ref: any, data: any, opt?: any) => firestoreQueue.enqueue(() => setDoc(ref, data, opt));
-export const qUpdateDoc = (ref: any, data: any) => firestoreQueue.enqueue(() => updateDoc(ref, data));
-export const qDeleteDoc = (ref: any) => firestoreQueue.enqueue(() => deleteDoc(ref));
+export const qSetDoc = (ref: any, data: any, opt?: any) => firestoreQueue.enqueue(() => setDoc(ref, data, opt), true);
+export const qUpdateDoc = (ref: any, data: any) => firestoreQueue.enqueue(() => updateDoc(ref, data), true);
+export const qDeleteDoc = (ref: any) => firestoreQueue.enqueue(() => deleteDoc(ref), true);
 
 export const qWriteBatch = (db: any) => {
   const batch = writeBatch(db);
@@ -79,7 +96,7 @@ export const qWriteBatch = (db: any) => {
     set: (ref: any, data: any) => batch.set(ref, data),
     update: (ref: any, data: any) => batch.update(ref, data),
     delete: (ref: any) => batch.delete(ref),
-    commit: () => firestoreQueue.enqueue(() => batch.commit())
+    commit: () => firestoreQueue.enqueue(() => batch.commit(), true)
   };
 };
 
