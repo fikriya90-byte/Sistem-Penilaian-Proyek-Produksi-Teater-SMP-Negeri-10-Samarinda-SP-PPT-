@@ -3,11 +3,12 @@ import {
   BarChart3, Download, Printer, Search, Filter, Users, Award,
   TrendingUp, AlertTriangle, RefreshCw, CheckCircle, XCircle,
   Clock, Star, ChevronDown, ChevronRight, FileSpreadsheet, Target,
-  Layers, Calendar, Info, Sigma, Eye, User as UserIcon, Link2, Upload, CloudDownload, Settings,
+  Layers, Calendar, Info, Sigma, Eye, User as UserIcon, Link2, Upload, CloudDownload, Settings, School,
 } from 'lucide-react';
 import { useAuth } from '../../core/authContext';
 import {
-  subscribeSheetAssessments, mergeAssessments, fetchSheetAssessments,
+  subscribeSheetAssessments, mergeAssessments,
+  fetchSheetAssessmentsWithDiagnostics, SheetDiagnosticsResult,
   getSheetBackupUrl, saveSheetBackupUrl, syncSheetRowsToFirestore,
   inferAssessorCategory, loadSharedSheetBackupUrl, assessmentLogicalKey,
 } from '../../core/sheetBackup';
@@ -245,11 +246,12 @@ function createEmptyStageDetail(): StageDetail {
 }
 
 export const GradeRecapModule: React.FC = () => {
-  const { user, activeClass, isGuruPengampu, isAdminRole, isPimprod } = useAuth();
+  const { user, activeClass, classes, setActiveClass, isTeacher, isGuruPengampu, isAdminRole, isPimprod } = useAuth();
   const { showToast } = useToast();
 
-  // ✅ NEW: staff bisa lihat semua, siswa hanya lihat diri sendiri
-  const isStaff = isGuruPengampu || isAdminRole || isPimprod;
+  // ✅ Staff bisa lihat semua, siswa hanya lihat diri sendiri
+  const isStaff = isTeacher || isGuruPengampu || isAdminRole || isPimprod;
+  const canConfigureSheet = isTeacher || isGuruPengampu || isAdminRole;
   const isStudent = !isStaff;
 
   const [users, setUsers] = useState<UserProfile[]>([]);
@@ -271,6 +273,8 @@ export const GradeRecapModule: React.FC = () => {
   // ✅ Status & konfigurasi Apps Script (Google Sheet)
   const [sheetUrlInput, setSheetUrlInput] = useState<string>(() => getSheetBackupUrl());
   const [showSheetConfig, setShowSheetConfig] = useState(false);
+  const [showSheetDiagnostics, setShowSheetDiagnostics] = useState(false);
+  const [sheetDiag, setSheetDiag] = useState<SheetDiagnosticsResult | null>(null);
   const [sheetLoading, setSheetLoading] = useState(false);
   const [sheetSyncing, setSheetSyncing] = useState(false);
   const [sheetError, setSheetError] = useState<string | null>(null);
@@ -281,14 +285,23 @@ export const GradeRecapModule: React.FC = () => {
     if (isStudent && user) setExpandedStudentId(user.uid);
   }, [isStudent, user]);
 
+  // Muat URL Apps Script bersama meskipun belum masuk kelas
+  useEffect(() => {
+    loadSharedSheetBackupUrl()
+      .then(url => {
+        if (url) setSheetUrlInput(url);
+      })
+      .catch(() => {});
+  }, []);
+
   const handlePullFromSheet = useCallback(async (silent = false) => {
-    if (!activeClass) return;
     if (!getSheetBackupUrl()) {
       await loadSharedSheetBackupUrl();
       setSheetUrlInput(getSheetBackupUrl());
     }
     if (!getSheetBackupUrl()) {
       setSheetRows([]);
+      setSheetDiag(null);
       setSheetError('URL Apps Script belum diatur.');
       if (!silent) showToast('Masukkan URL Web App Apps Script terlebih dahulu.', 'warning');
       return;
@@ -296,11 +309,25 @@ export const GradeRecapModule: React.FC = () => {
     setSheetLoading(true);
     setSheetError(null);
     try {
-      const rows = await fetchSheetAssessments(activeClass.id);
-      setSheetRows(rows as any);
+      const diag = await fetchSheetAssessmentsWithDiagnostics(activeClass?.id || '');
+      setSheetDiag(diag);
+      if (diag.error) {
+        setSheetError(diag.error);
+        if (!silent) showToast('Gagal menarik data Sheet: ' + diag.error, 'error');
+        return;
+      }
+      setSheetRows(diag.rows as any);
       setLastSheetSync(new Date().toLocaleTimeString('id-ID'));
       if (!silent) {
-        showToast(`✅ Berhasil memuat ${rows.length} data nilai dari Apps Script (Google Sheet)!`, 'success');
+        if (diag.matchedCount === 0 && diag.unmatchedClassIds.length > 0 && activeClass) {
+          showToast(
+            `Terhubung ke Sheet, tetapi classId di Sheet (${diag.unmatchedClassIds.join(', ')}) berbeda dengan kelas aktif (${activeClass.id}).`,
+            'warning'
+          );
+          setShowSheetDiagnostics(true);
+        } else {
+          showToast(`✅ Berhasil memuat ${diag.rows.length} data nilai dari Apps Script (Google Sheet)!`, 'success');
+        }
       }
     } catch (err: any) {
       const msg = err?.message || 'Gagal membaca data dari Apps Script';
@@ -313,7 +340,7 @@ export const GradeRecapModule: React.FC = () => {
 
   const handleSaveSheetUrl = async () => {
     try {
-      const saved = await saveSheetBackupUrl(sheetUrlInput, isGuruPengampu || isAdminRole);
+      const saved = await saveSheetBackupUrl(sheetUrlInput, canConfigureSheet);
       setSheetUrlInput(saved);
       setShowSheetConfig(false);
       if (saved) {
@@ -321,6 +348,7 @@ export const GradeRecapModule: React.FC = () => {
         await handlePullFromSheet(false);
       } else {
         setSheetRows([]);
+        setSheetDiag(null);
         setSheetError('URL Apps Script dihapus.');
         showToast('URL Apps Script dihapus.', 'info');
       }
@@ -330,6 +358,10 @@ export const GradeRecapModule: React.FC = () => {
   };
 
   const handleSyncSheetToFirestore = async () => {
+    if (!activeClass) {
+      showToast('Pilih kelas terlebih dahulu sebelum memulihkan data ke Firestore.', 'warning');
+      return;
+    }
     if (sheetRows.length === 0) {
       showToast('Belum ada data dari Apps Script untuk disinkronkan.', 'warning');
       return;
@@ -352,7 +384,10 @@ export const GradeRecapModule: React.FC = () => {
   };
 
   useEffect(() => {
-    if (!activeClass) return;
+    if (!activeClass) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     loadSharedSheetBackupUrl().then(url => {
       if (url) setSheetUrlInput(url);
@@ -843,6 +878,15 @@ export const GradeRecapModule: React.FC = () => {
     window.print();
   };
 
+  const sheetMatchedRosterCount = useMemo(() => {
+    if (!activeClass || users.length === 0) return 0;
+    return (sheetRows as any[]).filter(r => {
+      if (userIdsSet.has(r.studentId)) return true;
+      const n = String(r.studentName || '').trim().toLowerCase();
+      return Boolean(n) && users.some(u => (u.displayName || '').trim().toLowerCase() === n);
+    }).length;
+  }, [activeClass, users, sheetRows, userIdsSet]);
+
   // ═══════════════════════════════════════════════════════
   // RENDER
   // ═══════════════════════════════════════════════════════
@@ -856,11 +900,268 @@ export const GradeRecapModule: React.FC = () => {
     );
   }
 
-  if (!activeClass) {
+  const renderAppsScriptPanel = () => {
+    if (isStudent) return null;
+    const configuredUrl = getSheetBackupUrl();
+    const isUrlOpen = showSheetConfig || (!configuredUrl && canConfigureSheet);
+
     return (
-      <div className="p-12 text-center bg-amber-50 dark:bg-amber-500/10 border-2 border-amber-300 dark:border-amber-500/40 rounded-3xl max-w-2xl mx-auto my-8">
-        <AlertTriangle className="w-16 h-16 mx-auto text-amber-600 mb-4" />
-        <h3 className="text-base font-extrabold text-amber-900 dark:text-amber-200">Anda Belum Masuk ke Kelas</h3>
+      <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border-2 border-emerald-200 dark:border-emerald-500/30 shadow-sm space-y-3 print:hidden">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="p-2.5 rounded-xl bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 shrink-0">
+              <CloudDownload className="w-5 h-5" />
+            </div>
+            <div className="text-xs">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="font-black text-slate-900 dark:text-white">Integrasi Apps Script (Google Sheet)</span>
+                {configuredUrl ? (
+                  sheetError ? (
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 border border-rose-300">
+                      Gangguan Koneksi
+                    </span>
+                  ) : (
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 border border-emerald-300">
+                      Terhubung{lastSheetSync ? ` • ${lastSheetSync}` : ''}
+                    </span>
+                  )
+                ) : (
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300">
+                    URL Apps Script Belum Diatur
+                  </span>
+                )}
+                {sheetDiag && sheetDiag.via !== 'none' && (
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+                    {sheetDiag.via === 'proxy' ? 'Server Proxy' : 'Direct Fetch'}
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-1">
+                {activeClass ? (
+                  <>
+                    Firestore: <strong>{assessmentsFs.length}</strong> nilai • Google Sheet: <strong>{sheetRows.length}</strong> nilai • Total Gabungan: <strong>{assessments.length}</strong> nilai
+                    {sheetOnlyPendingCount > 0 && (
+                      <span className="text-amber-700 dark:text-amber-300 font-bold ml-1">
+                        ({sheetOnlyPendingCount} nilai dari Sheet belum ada di Firestore)
+                      </span>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    Google Sheet terbaca: <strong>{sheetRows.length}</strong> baris nilai • Pilih kelas di bawah untuk melihat rekap lengkap.
+                  </>
+                )}
+              </p>
+              {sheetError && configuredUrl && (
+                <p className="text-[11px] text-rose-600 dark:text-rose-400 mt-1 font-semibold">
+                  ⚠️ {sheetError}
+                </p>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={() => handlePullFromSheet(false)}
+              disabled={sheetLoading}
+              className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1.5 disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${sheetLoading ? 'animate-spin' : ''}`} />
+              {activeClass ? 'Tarik Ulang' : 'Uji & Tarik Data'}
+            </button>
+            {sheetRows.length > 0 && activeClass && canConfigureSheet && (
+              <button
+                type="button"
+                onClick={handleSyncSheetToFirestore}
+                disabled={sheetSyncing}
+                className="px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs flex items-center gap-1.5 disabled:opacity-50"
+              >
+                <Upload className={`w-3.5 h-3.5 ${sheetSyncing ? 'animate-pulse' : ''}`} />
+                {sheetSyncing ? 'Menyinkronkan...' : 'Pulihkan ke Firestore'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowSheetDiagnostics(v => !v)}
+              className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs flex items-center gap-1.5 border border-slate-200 dark:border-slate-700"
+            >
+              <Info className="w-3.5 h-3.5" />
+              {showSheetDiagnostics ? 'Tutup Diagnostik' : 'Diagnostik'}
+            </button>
+            {canConfigureSheet && (
+              <button
+                type="button"
+                onClick={() => { setSheetUrlInput(getSheetBackupUrl()); setShowSheetConfig(v => !v); }}
+                className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs flex items-center gap-1.5 border border-slate-200 dark:border-slate-700"
+              >
+                <Settings className="w-3.5 h-3.5" />
+                {showSheetConfig ? 'Tutup Pengaturan' : 'Atur URL Apps Script'}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {isUrlOpen && (
+          <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-2">
+            <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+              <Link2 className="w-3.5 h-3.5 text-emerald-600" />
+              URL Web App Google Apps Script (`.../exec`)
+            </label>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="url"
+                value={sheetUrlInput}
+                onChange={e => setSheetUrlInput(e.target.value)}
+                placeholder="https://script.google.com/macros/s/.../exec"
+                className="flex-1 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs font-mono text-slate-800 dark:text-white"
+              />
+              <button
+                type="button"
+                onClick={handleSaveSheetUrl}
+                disabled={sheetLoading}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shrink-0 disabled:opacity-50"
+              >
+                {sheetLoading ? 'Menarik...' : 'Simpan & Tarik Data'}
+              </button>
+            </div>
+            <p className="text-[10px] text-slate-500 dark:text-slate-400">
+              Pastikan Apps Script sudah di-deploy sebagai <strong>Web App</strong> dengan pengaturan <strong>Execute as: Me</strong> dan <strong>Who has access: Anyone</strong>. URL ini otomatis tersimpan ke pengaturan bersama kelas.
+            </p>
+          </div>
+        )}
+
+        {showSheetDiagnostics && (
+          <div className="p-3.5 rounded-xl bg-slate-900 text-slate-100 border border-slate-700 space-y-2 text-[11px]">
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <span className="font-bold text-emerald-400">Diagnostik & Pratinjau Data Google Sheet</span>
+              {sheetDiag?.httpStatus && (
+                <span className="font-mono text-[10px] px-2 py-0.5 rounded bg-slate-800 border border-slate-700">
+                  HTTP {sheetDiag.httpStatus} • {sheetDiag.via}
+                </span>
+              )}
+            </div>
+            {!sheetDiag ? (
+              <p className="text-slate-400">
+                Klik tombol <strong>Tarik Ulang</strong> atau <strong>Simpan & Tarik Data</strong> untuk memeriksa respons mentah dari Apps Script.
+              </p>
+            ) : (
+              <div className="space-y-2">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[10px]">
+                  <div className="p-2 rounded-lg bg-slate-800 border border-slate-700">
+                    <span className="text-slate-400 block">Baris Mentah</span>
+                    <span className="font-mono font-bold text-sm">{sheetDiag.rawCount}</span>
+                  </div>
+                  <div className="p-2 rounded-lg bg-slate-800 border border-slate-700">
+                    <span className="text-slate-400 block">Valid Format</span>
+                    <span className="font-mono font-bold text-sm">{sheetDiag.normalizedCount}</span>
+                  </div>
+                  <div className="p-2 rounded-lg bg-slate-800 border border-slate-700">
+                    <span className="text-slate-400 block">Cocok ClassId</span>
+                    <span className="font-mono font-bold text-sm text-emerald-400">{sheetDiag.matchedCount}</span>
+                  </div>
+                  <div className="p-2 rounded-lg bg-slate-800 border border-slate-700">
+                    <span className="text-slate-400 block">Cocok Daftar Siswa</span>
+                    <span className="font-mono font-bold text-sm text-amber-300">
+                      {activeClass ? `${sheetMatchedRosterCount}/${sheetRows.length}` : '-'}
+                    </span>
+                  </div>
+                </div>
+
+                {sheetDiag.unmatchedClassIds.length > 0 && activeClass && (
+                  <p className="text-amber-300 text-[10px]">
+                    ⚠️ Ditemukan data dengan <code>classId</code> lain: {sheetDiag.unmatchedClassIds.join(', ')} (kelas aktif saat ini: <code>{activeClass.id}</code>).
+                  </p>
+                )}
+
+                {sheetDiag.rawKeys.length > 0 && (
+                  <p className="text-[10px] text-slate-300">
+                    Kolom terdeteksi: <span className="font-mono text-emerald-300">{sheetDiag.rawKeys.join(', ')}</span>
+                  </p>
+                )}
+
+                {sheetDiag.sampleNormalized && (
+                  <div>
+                    <span className="text-[10px] text-slate-400 block mb-1">Contoh 1 data terbaca setelah normalisasi:</span>
+                    <pre className="p-2 rounded-lg bg-slate-950 border border-slate-800 overflow-x-auto text-[10px] text-emerald-300 max-h-40">
+                      {JSON.stringify({
+                        classId: sheetDiag.sampleNormalized.classId,
+                        studentId: sheetDiag.sampleNormalized.studentId,
+                        studentName: sheetDiag.sampleNormalized.studentName,
+                        studentRole: sheetDiag.sampleNormalized.studentRole,
+                        assessorId: sheetDiag.sampleNormalized.assessorId,
+                        assessorName: sheetDiag.sampleNormalized.assessorName,
+                        assessorRole: sheetDiag.sampleNormalized.assessorRole,
+                        assessorCategory: sheetDiag.sampleNormalized.assessorCategory,
+                        stage: sheetDiag.sampleNormalized.stage,
+                        totalScore: sheetDiag.sampleNormalized.totalScore,
+                      }, null, 2)}
+                    </pre>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  if (!activeClass) {
+    if (isStudent) {
+      return (
+        <div className="p-12 text-center bg-amber-50 dark:bg-amber-500/10 border-2 border-amber-300 dark:border-amber-500/40 rounded-3xl max-w-2xl mx-auto my-8">
+          <AlertTriangle className="w-16 h-16 mx-auto text-amber-600 mb-4" />
+          <h3 className="text-base font-extrabold text-amber-900 dark:text-amber-200">Anda Belum Masuk ke Kelas</h3>
+        </div>
+      );
+    }
+
+    return (
+      <div className="space-y-6">
+        <div className="p-6 rounded-3xl bg-gradient-to-r from-indigo-900 via-slate-900 to-amber-900 text-white shadow-xl border border-indigo-500/20">
+          <div className="flex items-center gap-3">
+            <span className="p-3 rounded-2xl bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
+              <BarChart3 className="w-7 h-7" />
+            </span>
+            <div>
+              <h2 className="text-xl font-black text-white">Rekap Nilai Akhir & Integrasi Google Sheet</h2>
+              <p className="text-xs text-slate-300 mt-0.5">
+                Tempelkan URL Web App Apps Script Anda, lalu pilih kelas untuk menampilkan rekap nilai siswa.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {renderAppsScriptPanel()}
+
+        <div className="p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-sm space-y-4">
+          <div className="flex items-center gap-2">
+            <School className="w-5 h-5 text-amber-500" />
+            <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">Pilih Kelas untuk Menampilkan Rekap Nilai</h3>
+          </div>
+          {classes.length === 0 ? (
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Belum ada daftar kelas yang dimuat. Buat atau masuk ke kelas melalui menu Kelas terlebih dahulu.
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              {classes.map(c => (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => setActiveClass(c)}
+                  className="p-4 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 hover:border-amber-400 hover:bg-amber-50/50 dark:hover:bg-amber-500/10 text-left transition"
+                >
+                  <p className="text-sm font-extrabold text-slate-900 dark:text-white">{c.name}</p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 font-mono">
+                    ID: {c.id}{c.code ? ` • Kode: ${c.code}` : ''}
+                  </p>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
     );
   }
@@ -889,6 +1190,22 @@ export const GradeRecapModule: React.FC = () => {
             </div>
           </div>
           <div className="flex items-center gap-2 flex-wrap print:hidden">
+            {!isStudent && classes.length > 1 && (
+              <select
+                value={activeClass.id}
+                onChange={e => {
+                  const found = classes.find(c => c.id === e.target.value);
+                  if (found) setActiveClass(found);
+                }}
+                className="px-3 py-2 rounded-xl bg-white/10 border border-white/20 text-white text-xs font-bold"
+              >
+                {classes.map(c => (
+                  <option key={c.id} value={c.id} className="text-slate-900">
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            )}
             <button onClick={handleExportXLSX}
               className="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-bold text-xs flex items-center gap-2 shadow-lg">
               <FileSpreadsheet className="w-4 h-4" />
@@ -908,111 +1225,7 @@ export const GradeRecapModule: React.FC = () => {
       </div>
 
       {/* PANEL SUMBER DATA & APPS SCRIPT (GOOGLE SHEET) — STAFF */}
-      {!isStudent && (
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border-2 border-emerald-200 dark:border-emerald-500/30 shadow-sm space-y-3 print:hidden">
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-            <div className="flex items-start gap-3">
-              <div className="p-2.5 rounded-xl bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 shrink-0">
-                <CloudDownload className="w-5 h-5" />
-              </div>
-              <div className="text-xs">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="font-black text-slate-900 dark:text-white">Integrasi Apps Script (Google Sheet)</span>
-                  {getSheetBackupUrl() ? (
-                    sheetError ? (
-                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 border border-rose-300">
-                        Gangguan Koneksi
-                      </span>
-                    ) : (
-                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 border border-emerald-300">
-                        Terhubung{lastSheetSync ? ` • ${lastSheetSync}` : ''}
-                      </span>
-                    )
-                  ) : (
-                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300">
-                      URL Apps Script Belum Diatur
-                    </span>
-                  )}
-                </div>
-                <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-1">
-                  Firestore: <strong>{assessmentsFs.length}</strong> nilai • Google Sheet: <strong>{sheetRows.length}</strong> nilai • Total Gabungan: <strong>{assessments.length}</strong> nilai
-                  {sheetOnlyPendingCount > 0 && (
-                    <span className="text-amber-700 dark:text-amber-300 font-bold ml-1">
-                      ({sheetOnlyPendingCount} nilai dari Sheet belum ada di Firestore)
-                    </span>
-                  )}
-                </p>
-                {sheetError && getSheetBackupUrl() && (
-                  <p className="text-[11px] text-rose-600 dark:text-rose-400 mt-1 font-semibold">
-                    ⚠️ {sheetError}
-                  </p>
-                )}
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2 flex-wrap">
-              <button
-                type="button"
-                onClick={() => handlePullFromSheet(false)}
-                disabled={sheetLoading}
-                className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1.5 disabled:opacity-50"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${sheetLoading ? 'animate-spin' : ''}`} />
-                Tarik Ulang
-              </button>
-              {sheetRows.length > 0 && (isGuruPengampu || isAdminRole) && (
-                <button
-                  type="button"
-                  onClick={handleSyncSheetToFirestore}
-                  disabled={sheetSyncing}
-                  className="px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs flex items-center gap-1.5 disabled:opacity-50"
-                >
-                  <Upload className={`w-3.5 h-3.5 ${sheetSyncing ? 'animate-pulse' : ''}`} />
-                  {sheetSyncing ? 'Menyinkronkan...' : 'Pulihkan ke Firestore'}
-                </button>
-              )}
-              {(isGuruPengampu || isAdminRole) && (
-                <button
-                  type="button"
-                  onClick={() => { setSheetUrlInput(getSheetBackupUrl()); setShowSheetConfig(v => !v); }}
-                  className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs flex items-center gap-1.5 border border-slate-200 dark:border-slate-700"
-                >
-                  <Settings className="w-3.5 h-3.5" />
-                  {showSheetConfig ? 'Tutup Pengaturan' : 'Atur URL Apps Script'}
-                </button>
-              )}
-            </div>
-          </div>
-
-          {(showSheetConfig || (!getSheetBackupUrl() && (isGuruPengampu || isAdminRole))) && (
-            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-2">
-              <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
-                <Link2 className="w-3.5 h-3.5 text-emerald-600" />
-                URL Web App Google Apps Script (`.../exec`)
-              </label>
-              <div className="flex flex-col sm:flex-row gap-2">
-                <input
-                  type="url"
-                  value={sheetUrlInput}
-                  onChange={e => setSheetUrlInput(e.target.value)}
-                  placeholder="https://script.google.com/macros/s/.../exec"
-                  className="flex-1 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs font-mono text-slate-800 dark:text-white"
-                />
-                <button
-                  type="button"
-                  onClick={handleSaveSheetUrl}
-                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shrink-0"
-                >
-                  Simpan & Tarik Data
-                </button>
-              </div>
-              <p className="text-[10px] text-slate-500 dark:text-slate-400">
-                Pastikan Apps Script sudah di-deploy sebagai <strong>Web App</strong> dengan akses <strong>Anyone</strong>. URL ini akan dibagikan otomatis ke akun guru & siswa kelas.
-              </p>
-            </div>
-          )}
-        </div>
-      )}
+      {renderAppsScriptPanel()}
 
       {/* INFO AKUMULASI */}
       <div className="p-4 rounded-2xl bg-gradient-to-r from-indigo-50 to-purple-50 dark:from-indigo-500/10 dark:to-purple-500/10 border-2 border-indigo-200 dark:border-indigo-500/40 flex items-start gap-3 print:hidden">

@@ -1,13 +1,17 @@
 // src/components/modules/SettingsModule.tsx
 import React, { useState, useEffect } from 'react';
 import {
-  AlertTriangle, Camera, Database, Lock,
+  AlertTriangle, Camera, CloudDownload, Database, Lock,
   RefreshCw, Save, Settings, Sliders, User, Users, Phone,
   Bot, Target, Link2, Folder, ExternalLink, HelpCircle, CheckCircle2, XCircle
 } from 'lucide-react';
 import { useAuth } from '../../core/authContext';
 import { ASSESSOR_WEIGHTS, AssessorWeightConfig } from '../../core/constants';
 import { recordAuditLog, updateUserProfile } from '../../services/firestoreService';
+import {
+  getSheetBackupUrl, loadSharedSheetBackupUrl, saveSheetBackupUrl,
+  testSheetConnection, SheetDiagnosticsResult,
+} from '../../core/sheetBackup';
 import { useToast } from '../common/Toast';
 import { PhotoUploadModal } from '../common/PhotoUploadModal';
 import { doc, setDoc, getDoc } from 'firebase/firestore';
@@ -93,11 +97,18 @@ export const SettingsModule: React.FC = () => {
   const [isSavingDrive, setIsSavingDrive] = useState(false);
   const [loadingDrive, setLoadingDrive] = useState(false);
 
+  // STATE UNTUK APPS SCRIPT (GOOGLE SHEET)
+  const [sheetUrl, setSheetUrl] = useState<string>(() => getSheetBackupUrl());
+  const [savingSheetUrl, setSavingSheetUrl] = useState(false);
+  const [testingSheet, setTestingSheet] = useState(false);
+  const [sheetTestResult, setSheetTestResult] = useState<SheetDiagnosticsResult | null>(null);
+
   const isGuruRole = user?.role === 'Guru Pengampu';
   const isPhoneMissing = isGuruRole && !phone.trim();
   const isPhoneInvalid = isGuruRole && phone.trim().length > 0 && (phone.replace(/\D/g, '').length < 9 || phone.replace(/\D/g, '').length > 15);
   
   const canManageDrive = isGuruPengampu || isAdminRole || isPimprod || isSekretaris || isKoordinator || isBendahara;
+  const canManageSheetUrl = isTeacher || isGuruPengampu || isAdminRole;
 
   React.useEffect(() => {
     if (!activeClass) return;
@@ -113,6 +124,14 @@ export const SettingsModule: React.FC = () => {
     })();
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeClass]);
+
+  useEffect(() => {
+    loadSharedSheetBackupUrl()
+      .then(url => {
+        if (url) setSheetUrl(url);
+      })
+      .catch(() => {});
+  }, []);
 
   // LOAD DRIVE LINKS
   useEffect(() => {
@@ -208,6 +227,50 @@ export const SettingsModule: React.FC = () => {
       await recordAuditLog({ userId: user.uid, userName: user.displayName, role: user.role, action: 'UPDATE', targetType: 'DriveSettings', targetId: 'systemConfig', details: 'Memperbarui link folder Google Drive' });
       showToast('Link Google Drive berhasil disimpan!', 'success');
     } catch (err: any) { showToast('Gagal: ' + err.message, 'error'); } finally { setIsSavingDrive(false); }
+  };
+
+  const handleSaveSheetUrl = async () => {
+    setSavingSheetUrl(true);
+    try {
+      const saved = await saveSheetBackupUrl(sheetUrl, true);
+      setSheetUrl(saved);
+      if (saved) {
+        showToast('URL Apps Script disimpan! Menguji koneksi...', 'success');
+        const res = await testSheetConnection(saved, activeClass?.id || '');
+        setSheetTestResult(res);
+        if (res.error) {
+          showToast('URL tersimpan, namun koneksi gagal: ' + res.error, 'warning');
+        } else {
+          showToast(`✅ Terhubung! Ditemukan ${res.matchedCount} baris nilai di Google Sheet.`, 'success');
+        }
+      } else {
+        setSheetTestResult(null);
+        showToast('URL Apps Script dihapus.', 'info');
+      }
+    } catch (err: any) {
+      showToast(err?.message || 'Gagal menyimpan URL Apps Script', 'error');
+    } finally {
+      setSavingSheetUrl(false);
+    }
+  };
+
+  const handleTestSheet = async () => {
+    if (!sheetUrl.trim()) {
+      showToast('Masukkan URL Apps Script terlebih dahulu.', 'warning');
+      return;
+    }
+    setTestingSheet(true);
+    try {
+      const res = await testSheetConnection(sheetUrl.trim(), activeClass?.id || '');
+      setSheetTestResult(res);
+      if (res.error) {
+        showToast('Uji koneksi gagal: ' + res.error, 'error');
+      } else {
+        showToast(`✅ Koneksi berhasil (${res.via}) — ${res.rawCount} baris mentah, ${res.matchedCount} cocok kelas.`, 'success');
+      }
+    } finally {
+      setTestingSheet(false);
+    }
   };
 
   const handleResetData = async () => {
@@ -435,6 +498,81 @@ export const SettingsModule: React.FC = () => {
               <Save className="w-4 h-4" /> {isSavingDrive ? 'Menyimpan...' : 'Simpan Link Drive'}
             </button>
           </div>
+        </div>
+      )}
+
+      {canManageSheetUrl && (
+        <div className="p-6 rounded-3xl bg-white dark:bg-slate-900 border-2 border-emerald-200 dark:border-emerald-500/30 shadow-sm space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-700">
+            <div className="flex items-center gap-2">
+              <CloudDownload className="w-5 h-5 text-emerald-600" />
+              <div>
+                <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">Integrasi Google Apps Script (Sheet Nilai)</h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Hubungkan Web App Apps Script (`.../exec`) agar nilai dari Google Sheet ditarik otomatis ke Rekap Nilai.
+                </p>
+              </div>
+            </div>
+            {getSheetBackupUrl() ? (
+              <span className="text-[10px] font-bold px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-700 border border-emerald-300 self-start sm:self-center">
+                URL Terpasang
+              </span>
+            ) : (
+              <span className="text-[10px] font-bold px-2.5 py-1 rounded-full bg-amber-100 text-amber-800 border border-amber-300 self-start sm:self-center">
+                Belum Diatur
+              </span>
+            )}
+          </div>
+
+          <div className="space-y-2">
+            <label className="block text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+              <Link2 className="w-3.5 h-3.5 text-emerald-600" />
+              URL Web App Google Apps Script (`.../exec`)
+            </label>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="url"
+                value={sheetUrl}
+                onChange={e => setSheetUrl(e.target.value)}
+                placeholder="https://script.google.com/macros/s/.../exec"
+                className="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-xs font-mono text-slate-800 dark:text-white"
+              />
+              <button
+                type="button"
+                onClick={handleTestSheet}
+                disabled={testingSheet || savingSheetUrl}
+                className="px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs border border-slate-200 dark:border-slate-700 flex items-center justify-center gap-1.5 disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${testingSheet ? 'animate-spin' : ''}`} />
+                {testingSheet ? 'Menguji...' : 'Uji Koneksi'}
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveSheetUrl}
+                disabled={savingSheetUrl || testingSheet}
+                className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 disabled:opacity-50"
+              >
+                <Save className="w-3.5 h-3.5" />
+                {savingSheetUrl ? 'Menyimpan...' : 'Simpan URL'}
+              </button>
+            </div>
+            <p className="text-[10px] text-slate-500 dark:text-slate-400">
+              Pastikan deployment Apps Script disetel <strong>Execute as: Me</strong> dan <strong>Who has access: Anyone</strong>.
+            </p>
+          </div>
+
+          {sheetTestResult && (
+            <div className={`p-3 rounded-xl border text-xs ${sheetTestResult.error ? 'bg-rose-50 dark:bg-rose-500/10 border-rose-200 dark:border-rose-500/30 text-rose-800 dark:text-rose-200' : 'bg-emerald-50 dark:bg-emerald-500/10 border-emerald-200 dark:border-emerald-500/30 text-emerald-800 dark:text-emerald-200'}`}>
+              {sheetTestResult.error ? (
+                <p className="font-semibold">⚠️ {sheetTestResult.error}</p>
+              ) : (
+                <p className="font-semibold">
+                  ✅ Terhubung ({sheetTestResult.via === 'proxy' ? 'Server Proxy' : 'Direct'}) • Baris mentah: {sheetTestResult.rawCount} • Valid: {sheetTestResult.normalizedCount}
+                  {activeClass ? ` • Cocok kelas ${activeClass.name}: ${sheetTestResult.matchedCount}` : ''}
+                </p>
+              )}
+            </div>
+          )}
         </div>
       )}
 

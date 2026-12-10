@@ -3,10 +3,11 @@
  * ---------------------------------------------------------------------------------
  * Dipakai bersama Code.gs:
  * - Membaca & menggabungkan data penilaian dari Firestore + Google Sheet (Apps Script)
- * - Normalisasi baris dari Google Sheet (angka desimal/koma, JSON scores, tanggal, kategori penilai)
+ * - Mendukung fallback proxy server-side (`/api/sheet-proxy`) bila browser terblokir CORS/302
+ * - Normalisasi baris dari Google Sheet (objek maupun array 2D, desimal/koma, JSON scores, tanggal, kategori penilai)
  * - Mendukung konfigurasi URL Apps Script melalui env (`VITE_SHEET_BACKUP_URL`),
  *   `localStorage`, atau Firestore (`systemSettings/sheetBackup`) agar bisa diatur langsung dari aplikasi.
- * - Menyediakan sinkronisasi manual (tarik dari Sheet & pulihkan ke Firestore).
+ * - Menyediakan sinkronisasi manual (tarik dari Sheet, diagnostik respons mentah, & pulihkan ke Firestore).
  */
 
 import { doc, getDoc, setDoc } from 'firebase/firestore';
@@ -23,6 +24,22 @@ const FIRESTORE_TIMEOUT_MS = 8000;
 const POLL_MS = 15000;
 
 export type SheetAssessorCategory = 'GURU' | 'ATASAN' | 'REKAN' | 'BAWAHAN';
+
+export interface SheetDiagnosticsResult {
+  url: string;
+  via: 'direct' | 'proxy' | 'none';
+  httpStatus: number | null;
+  rawCount: number;
+  normalizedCount: number;
+  matchedCount: number;
+  unmatchedClassIds: string[];
+  rawKeys: string[];
+  rawResponseKeys: string[];
+  sampleRaw: any;
+  sampleNormalized: Row | null;
+  rows: Row[];
+  error: string | null;
+}
 
 // =====================================================
 // KONFIGURASI URL APPS SCRIPT
@@ -113,7 +130,7 @@ export async function loadSharedSheetBackupUrl(): Promise<string> {
 }
 
 // =====================================================
-// HELPER AUTH & NETWORK
+// HELPER AUTH & NETWORK (DIRECT + PROXY FALLBACK)
 // =====================================================
 
 async function getIdToken(): Promise<string> {
@@ -146,11 +163,10 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
   });
 }
 
-async function parseAppsScriptJson(res: Response): Promise<any> {
-  const text = await res.text();
+function parseAppsScriptText(text: string, status: number): any {
   const trimmed = text.trim();
   if (!trimmed) {
-    throw new Error(`Apps Script mengembalikan respons kosong (HTTP ${res.status})`);
+    throw new Error(`Apps Script mengembalikan respons kosong (HTTP ${status})`);
   }
   if (trimmed.startsWith('<!DOCTYPE') || trimmed.startsWith('<html') || trimmed.startsWith('<')) {
     throw new Error(
@@ -160,13 +176,116 @@ async function parseAppsScriptJson(res: Response): Promise<any> {
   try {
     return JSON.parse(trimmed);
   } catch {
-    throw new Error(`Respons Apps Script bukan JSON valid: ${trimmed.slice(0, 140)}`);
+    throw new Error(`Respons Apps Script bukan JSON valid (HTTP ${status}): ${trimmed.slice(0, 140)}`);
+  }
+}
+
+async function requestViaProxy(
+  url: string,
+  method: 'GET' | 'POST',
+  payloadText?: string
+): Promise<{ json: any; httpStatus: number; via: 'proxy' }> {
+  const proxyRes = await fetch('/api/sheet-proxy', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url, method, payloadText }),
+  });
+
+  const proxyContentType = proxyRes.headers.get('content-type') || '';
+  if (!proxyContentType.includes('application/json')) {
+    throw new Error(`Proxy tidak tersedia (HTTP ${proxyRes.status})`);
+  }
+
+  const proxyJson = await proxyRes.json();
+  if (!proxyJson || proxyJson.proxyOk !== true) {
+    throw new Error(proxyJson?.error || `Proxy gagal menghubungi Apps Script (HTTP ${proxyRes.status})`);
+  }
+
+  const upstreamStatus = Number(proxyJson.status || 200);
+  if (proxyJson.json !== null && proxyJson.json !== undefined) {
+    return { json: proxyJson.json, httpStatus: upstreamStatus, via: 'proxy' };
+  }
+  return {
+    json: parseAppsScriptText(String(proxyJson.bodyText || ''), upstreamStatus),
+    httpStatus: upstreamStatus,
+    via: 'proxy',
+  };
+}
+
+async function requestAppsScript(
+  url: string,
+  options?: { method?: 'GET' | 'POST'; body?: string }
+): Promise<{ json: any; httpStatus: number; via: 'direct' | 'proxy' }> {
+  const method = options?.method || 'GET';
+  const body = options?.body;
+  let directError: Error | null = null;
+
+  try {
+    const res = await fetch(url, {
+      method,
+      redirect: 'follow',
+      ...(method === 'POST'
+        ? {
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body,
+          }
+        : {}),
+    });
+    const text = await res.text();
+    const parsed = parseAppsScriptText(text, res.status);
+    return { json: parsed, httpStatus: res.status, via: 'direct' };
+  } catch (err: any) {
+    directError = err instanceof Error ? err : new Error(String(err || 'Gagal fetch langsung'));
+  }
+
+  // Fallback ke /api/sheet-proxy saat running dengan Express dev/server (mengatasi CORS/302 redirect browser)
+  try {
+    return await requestViaProxy(url, method, body);
+  } catch (proxyErr: any) {
+    const proxyMsg = String(proxyErr?.message || '');
+    // Jika proxy tidak ada (mis. hosting statis GitHub Pages), tampilkan error browser yang lebih informatif.
+    if (proxyMsg.includes('Proxy tidak tersedia') || proxyMsg.includes('Failed to fetch')) {
+      const msg = directError?.message || 'Gagal menghubungi Apps Script';
+      if (msg.toLowerCase().includes('failed to fetch')) {
+        throw new Error(
+          'Browser terblokir saat menghubungi Apps Script (CORS/koneksi). Pastikan URL berakhiran /exec dan deployment Web App disetel "Who has access: Anyone".'
+        );
+      }
+      throw directError;
+    }
+    throw proxyErr;
   }
 }
 
 // =====================================================
-// NORMALISASI DATA PENILAIAN
+// NORMALISASI DATA PENILAIAN (OBJEK & ARRAY 2D)
 // =====================================================
+
+function canonicalKey(key: string): string {
+  return key.toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+function buildCanonicalMap(r: Row): Record<string, any> {
+  const map: Record<string, any> = {};
+  for (const [k, v] of Object.entries(r)) {
+    const ck = canonicalKey(k);
+    if (ck && map[ck] === undefined) {
+      map[ck] = v;
+    }
+  }
+  return map;
+}
+
+function pickField(r: Row, cmap: Record<string, any>, aliases: string[]): any {
+  for (const key of aliases) {
+    if (r[key] !== undefined && r[key] !== null && r[key] !== '') return r[key];
+  }
+  for (const key of aliases) {
+    const ck = canonicalKey(key);
+    if (cmap[ck] !== undefined && cmap[ck] !== null && cmap[ck] !== '') return cmap[ck];
+  }
+  return undefined;
+}
 
 function toNumber(v: any, fallback = 0): number {
   if (typeof v === 'number') return Number.isFinite(v) ? v : fallback;
@@ -261,27 +380,112 @@ export function inferAssessorCategory(
 
 function normalizeStage(v: any): string {
   const s = String(v ?? '').trim().toUpperCase();
-  if (s === 'TAHAP 1' || s === 'PERSIAPAN') return 'PERSIAPAN';
-  if (s === 'TAHAP 2' || s === 'PELAKSANAAN') return 'PELAKSANAAN';
-  if (s === 'TAHAP 3' || s === 'PERTUNJUKAN') return 'PERTUNJUKAN';
-  if (s === 'TAHAP 4' || s === 'PASCA' || s === 'EVALUASI') return 'PASCA';
+  if (s === 'TAHAP 1' || s === 'PERSIAPAN' || s === '1') return 'PERSIAPAN';
+  if (s === 'TAHAP 2' || s === 'PELAKSANAAN' || s === '2') return 'PELAKSANAAN';
+  if (s === 'TAHAP 3' || s === 'PERTUNJUKAN' || s === 'PENTAS' || s === '3') return 'PERTUNJUKAN';
+  if (s === 'TAHAP 4' || s === 'PASCA' || s === 'EVALUASI' || s === '4') return 'PASCA';
   return s;
+}
+
+/** Konversi array 2D (baris header + baris data) menjadi array objek jika perlu. */
+function rowsToObjects(rows: any[], explicitHeaders?: any[]): Row[] {
+  if (!Array.isArray(rows) || rows.length === 0) return [];
+  const hasExplicitHeaders = Array.isArray(explicitHeaders) && explicitHeaders.length > 0;
+  const firstIsArray = Array.isArray(rows[0]);
+
+  if (!firstIsArray && !hasExplicitHeaders) {
+    return rows.filter(r => r && typeof r === 'object' && !Array.isArray(r));
+  }
+
+  if (hasExplicitHeaders && firstIsArray) {
+    const headers = explicitHeaders.map(h => String(h ?? '').trim());
+    return rows
+      .filter(r => Array.isArray(r))
+      .map(arr => {
+        const obj: Row = {};
+        headers.forEach((h, i) => {
+          if (h) obj[h] = arr[i];
+        });
+        return obj;
+      });
+  }
+
+  if (firstIsArray) {
+    const headers = (rows[0] as any[]).map(h => String(h ?? '').trim());
+    return rows.slice(1)
+      .filter(r => Array.isArray(r))
+      .map(arr => {
+        const obj: Row = {};
+        headers.forEach((h, i) => {
+          if (h) obj[h] = arr[i];
+        });
+        return obj;
+      });
+  }
+
+  return rows.filter(r => r && typeof r === 'object');
+}
+
+function extractRowsFromPayload(json: any): Row[] {
+  if (Array.isArray(json)) return rowsToObjects(json);
+  if (!json || typeof json !== 'object') return [];
+
+  const explicitHeaders = Array.isArray(json.headers) ? json.headers : undefined;
+
+  if (Array.isArray(json.rows)) return rowsToObjects(json.rows, explicitHeaders);
+  if (Array.isArray(json.values)) return rowsToObjects(json.values, explicitHeaders);
+  if (Array.isArray(json.data)) return rowsToObjects(json.data, explicitHeaders);
+  if (Array.isArray(json.assessments)) return rowsToObjects(json.assessments, explicitHeaders);
+  if (Array.isArray(json.records)) return rowsToObjects(json.records, explicitHeaders);
+  if (json.data && typeof json.data === 'object') {
+    if (Array.isArray(json.data.rows)) return rowsToObjects(json.data.rows, json.data.headers || explicitHeaders);
+    if (Array.isArray(json.data.values)) return rowsToObjects(json.data.values, json.data.headers || explicitHeaders);
+    if (Array.isArray(json.data.assessments)) return rowsToObjects(json.data.assessments, json.data.headers || explicitHeaders);
+  }
+  return [];
 }
 
 /** Ubah baris mentah (Firestore atau Sheet) menjadi bentuk seragam. null jika tidak valid. */
 export function normalizeAssessmentRow(r: Row): Row | null {
   if (!r || typeof r !== 'object') return null;
 
-  const studentId = String(r.studentId ?? r.student_id ?? '').trim();
-  const assessorId = String(r.assessorId ?? r.assessor_id ?? '').trim();
-  const stage = normalizeStage(r.stage ?? r.stageId ?? r.tahap);
+  const cmap = buildCanonicalMap(r);
+
+  const studentName = String(
+    pickField(r, cmap, ['studentName', 'student_name', 'namaSiswa', 'nama_siswa', 'nama']) ?? ''
+  ).trim();
+
+  const rawStudentId = pickField(r, cmap, [
+    'studentId', 'student_id', 'uidSiswa', 'uid_siswa', 'idSiswa', 'id_siswa',
+  ]);
+  const studentId = String(rawStudentId ?? (studentName ? `name:${studentName.toLowerCase()}` : '')).trim();
+
+  const rawAssessorId = pickField(r, cmap, [
+    'assessorId', 'assessor_id', 'uidPenilai', 'uid_penilai', 'idPenilai', 'id_penilai',
+  ]);
+  const assessorName = String(
+    pickField(r, cmap, ['assessorName', 'assessor_name', 'namaPenilai', 'nama_penilai', 'penilai']) ?? ''
+  ).trim();
+  const assessorId = String(rawAssessorId ?? (assessorName ? `assessor:${assessorName.toLowerCase()}` : 'sheet_assessor')).trim();
+
+  const stage = normalizeStage(
+    pickField(r, cmap, ['stage', 'stageId', 'stage_id', 'tahap', 'tahapan'])
+  );
+
   if (!studentId || !assessorId || !stage) return null;
 
-  const studentRole = String(r.studentRole ?? r.student_role ?? '').trim();
-  const assessorRole = String(r.assessorRole ?? r.assessor_role ?? '').trim();
-  const scores = parseScores(r.scores);
+  const studentRole = String(
+    pickField(r, cmap, ['studentRole', 'student_role', 'peranSiswa', 'peran_siswa', 'peran']) ?? ''
+  ).trim();
+  const assessorRole = String(
+    pickField(r, cmap, ['assessorRole', 'assessor_role', 'peranPenilai', 'peran_penilai']) ?? ''
+  ).trim();
+  const scores = parseScores(pickField(r, cmap, ['scores', 'skor', 'rincianSkor', 'rincian_skor']));
 
-  let totalScore = toNumber(r.totalScore ?? r.total_score ?? r.score ?? r.nilai, NaN);
+  let totalScore = toNumber(
+    pickField(r, cmap, ['totalScore', 'total_score', 'nilaiAkhir', 'nilai_akhir', 'score', 'nilai']),
+    NaN
+  );
   if (!Number.isFinite(totalScore)) {
     const vals = Object.values(scores);
     if (vals.length > 0) {
@@ -292,35 +496,50 @@ export function normalizeAssessmentRow(r: Row): Row | null {
     }
   }
 
-  const autoScores = parseJsonObject(r.autoScores);
+  const autoScores = parseJsonObject(pickField(r, cmap, ['autoScores', 'auto_scores']));
   const assessorCategory = inferAssessorCategory(
-    r.assessorCategory ?? r.category,
+    pickField(r, cmap, ['assessorCategory', 'assessor_category', 'category', 'kategori', 'kategoriPenilai']),
     assessorRole,
     studentRole
   );
 
+  const classId = String(
+    pickField(r, cmap, ['classId', 'class_id', 'idKelas', 'id_kelas', 'kelasId', 'kelas']) ?? ''
+  ).trim();
+  const studentDivision = String(
+    pickField(r, cmap, ['studentDivision', 'student_division', 'divisiSiswa', 'divisi']) ?? ''
+  ).trim();
+  const comment = String(
+    pickField(r, cmap, ['comment', 'komentar', 'catatan', 'notes']) ?? ''
+  );
+  const createdAt = toIso(pickField(r, cmap, ['createdAt', 'created_at', 'timestamp', 'tanggal', 'waktu']));
+  const updatedAt = toIso(
+    pickField(r, cmap, ['updatedAt', 'updated_at', 'createdAt', 'created_at', 'timestamp', 'tanggal'])
+  );
+  const rawIsFinal = pickField(r, cmap, ['isFinal', 'is_final', 'final']);
+
   return {
     ...r,
     id: String(r.id || `${assessorId}_${studentId}_${stage}`),
-    classId: String(r.classId ?? r.class_id ?? '').trim(),
+    classId,
     studentId,
-    studentName: String(r.studentName ?? r.student_name ?? '').trim(),
+    studentName,
     studentRole,
-    studentDivision: String(r.studentDivision ?? r.student_division ?? '').trim() || undefined,
+    studentDivision: studentDivision || undefined,
     assessorId,
-    assessorName: String(r.assessorName ?? r.assessor_name ?? '').trim(),
+    assessorName,
     assessorRole,
     assessorCategory,
-    assessorType: String(r.assessorType ?? 'REKAN'),
+    assessorType: String(pickField(r, cmap, ['assessorType', 'assessor_type']) ?? 'REKAN'),
     stage,
     scores,
     ...(Object.keys(autoScores).length > 0 ? { autoScores } : {}),
     totalScore,
-    version: toNumber(r.version, 1),
-    isFinal: r.isFinal === undefined ? true : (r.isFinal === true || String(r.isFinal).toLowerCase() === 'true'),
-    comment: String(r.comment ?? r.komentar ?? ''),
-    createdAt: toIso(r.createdAt ?? r.created_at),
-    updatedAt: toIso(r.updatedAt ?? r.updated_at ?? r.createdAt ?? r.created_at),
+    version: toNumber(pickField(r, cmap, ['version', 'versi']), 1),
+    isFinal: rawIsFinal === undefined ? true : (rawIsFinal === true || String(rawIsFinal).toLowerCase() === 'true'),
+    comment,
+    createdAt,
+    updatedAt,
   };
 }
 
@@ -363,13 +582,10 @@ async function postToSheet(record: Row): Promise<void> {
   if (!sheetUrl) throw new Error('URL Apps Script (VITE_SHEET_BACKUP_URL) belum diisi');
   const idToken = await getIdToken();
   const normalized = normalizeAssessmentRow(record) ?? record;
-  // text/plain menghindari preflight CORS pada Apps Script.
-  const res = await fetch(sheetUrl, {
+  const { json } = await requestAppsScript(sheetUrl, {
     method: 'POST',
-    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
     body: JSON.stringify({ action: 'save', idToken, record: normalized }),
   });
-  const json = await parseAppsScriptJson(res);
   if (!json.ok && json.status !== 'ok' && json.status !== 'success') {
     throw new Error('Sheet backup: ' + (json.error || json.message || 'Gagal menyimpan ke Sheet'));
   }
@@ -393,35 +609,143 @@ export async function saveAssessmentWithBackup(
   }
 }
 
-function extractRowsFromPayload(json: any): Row[] {
-  if (Array.isArray(json)) return json;
-  if (!json || typeof json !== 'object') return [];
-  if (Array.isArray(json.rows)) return json.rows;
-  if (Array.isArray(json.data)) return json.data;
-  if (Array.isArray(json.assessments)) return json.assessments;
-  if (Array.isArray(json.records)) return json.records;
-  return [];
+/** Ambil penilaian satu kelas dari Sheet beserta info diagnostik lengkap. */
+export async function fetchSheetAssessmentsWithDiagnostics(
+  classId: string,
+  urlOverride?: string
+): Promise<SheetDiagnosticsResult> {
+  const sheetUrl = (urlOverride !== undefined ? urlOverride : getSheetBackupUrl()).trim();
+  if (!sheetUrl) {
+    return {
+      url: '',
+      via: 'none',
+      httpStatus: null,
+      rawCount: 0,
+      normalizedCount: 0,
+      matchedCount: 0,
+      unmatchedClassIds: [],
+      rawKeys: [],
+      rawResponseKeys: [],
+      sampleRaw: null,
+      sampleNormalized: null,
+      rows: [],
+      error: 'URL Apps Script belum diisi.',
+    };
+  }
+
+  let via: 'direct' | 'proxy' | 'none' = 'none';
+  let httpStatus: number | null = null;
+
+  try {
+    const idToken = await getIdToken();
+    const separator = sheetUrl.includes('?') ? '&' : '?';
+    const queryUrl = classId
+      ? `${sheetUrl}${separator}classId=${encodeURIComponent(classId)}&idToken=${encodeURIComponent(idToken)}`
+      : `${sheetUrl}${separator}idToken=${encodeURIComponent(idToken)}`;
+
+    const response = await requestAppsScript(queryUrl, { method: 'GET' });
+    via = response.via;
+    httpStatus = response.httpStatus;
+    const json = response.json;
+
+    const rawResponseKeys =
+      json && typeof json === 'object' && !Array.isArray(json)
+        ? Object.keys(json)
+        : Array.isArray(json)
+          ? ['[Array]']
+          : [];
+
+    if (json && typeof json === 'object' && !Array.isArray(json)) {
+      const hasArrayPayload =
+        Array.isArray(json.rows) ||
+        Array.isArray(json.values) ||
+        Array.isArray(json.data) ||
+        Array.isArray(json.assessments) ||
+        Array.isArray(json.records) ||
+        (json.data && typeof json.data === 'object' && (Array.isArray(json.data.rows) || Array.isArray(json.data.values)));
+
+      const isOk =
+        json.ok === true ||
+        json.status === 'ok' ||
+        json.status === 'success' ||
+        hasArrayPayload;
+
+      if (!isOk) {
+        throw new Error(json.error || json.message || 'Apps Script mengembalikan status gagal');
+      }
+    }
+
+    const rawRows = extractRowsFromPayload(json);
+    const sampleRaw = rawRows[0] ?? null;
+    const rawKeys = sampleRaw && typeof sampleRaw === 'object' ? Object.keys(sampleRaw) : [];
+
+    const allNormalized = rawRows
+      .map(r => normalizeAssessmentRow({ ...r, classId: r.classId ?? r.class_id ?? classId }))
+      .filter((r): r is Row => r !== null);
+
+    const targetClassLower = classId.trim().toLowerCase();
+    const unmatchedSet = new Set<string>();
+
+    const matchedRows = targetClassLower
+      ? allNormalized.filter(r => {
+          const rowCid = String(r.classId || '').trim();
+          if (!rowCid) return true;
+          if (rowCid.toLowerCase() === targetClassLower) return true;
+          unmatchedSet.add(rowCid);
+          return false;
+        })
+      : allNormalized;
+
+    return {
+      url: sheetUrl,
+      via,
+      httpStatus,
+      rawCount: rawRows.length,
+      normalizedCount: allNormalized.length,
+      matchedCount: matchedRows.length,
+      unmatchedClassIds: Array.from(unmatchedSet),
+      rawKeys,
+      rawResponseKeys,
+      sampleRaw,
+      sampleNormalized: matchedRows[0] ?? allNormalized[0] ?? null,
+      rows: matchedRows,
+      error: null,
+    };
+  } catch (err: any) {
+    return {
+      url: sheetUrl,
+      via,
+      httpStatus,
+      rawCount: 0,
+      normalizedCount: 0,
+      matchedCount: 0,
+      unmatchedClassIds: [],
+      rawKeys: [],
+      rawResponseKeys: [],
+      sampleRaw: null,
+      sampleNormalized: null,
+      rows: [],
+      error: err?.message || 'Gagal membaca data dari Apps Script',
+    };
+  }
 }
 
 /** Ambil penilaian satu kelas dari Sheet (sudah dinormalisasi). */
 export async function fetchSheetAssessments(classId: string): Promise<Row[]> {
-  const sheetUrl = getSheetBackupUrl();
-  if (!sheetUrl) return [];
-  const idToken = await getIdToken();
-  const separator = sheetUrl.includes('?') ? '&' : '?';
-  const url = `${sheetUrl}${separator}classId=${encodeURIComponent(classId)}&idToken=${encodeURIComponent(idToken)}`;
-  const res = await fetch(url, { redirect: 'follow' });
-  const json = await parseAppsScriptJson(res);
-  if (json && typeof json === 'object' && !Array.isArray(json)) {
-    const isOk = json.ok === true || json.status === 'ok' || json.status === 'success' || Array.isArray(json.rows) || Array.isArray(json.data);
-    if (!isOk) {
-      throw new Error(json.error || json.message || 'Gagal membaca data dari Apps Script');
-    }
+  if (!getSheetBackupUrl()) return [];
+  const diag = await fetchSheetAssessmentsWithDiagnostics(classId);
+  if (diag.error) {
+    throw new Error(diag.error);
   }
-  const rows = extractRowsFromPayload(json);
-  return rows
-    .map(r => normalizeAssessmentRow({ ...r, classId: r.classId || classId }))
-    .filter((r): r is Row => r !== null);
+  return diag.rows;
+}
+
+/** Uji koneksi URL Apps Script tanpa harus masuk kelas tertentu. */
+export async function testSheetConnection(
+  urlOverride?: string,
+  classId = ''
+): Promise<SheetDiagnosticsResult> {
+  return fetchSheetAssessmentsWithDiagnostics(classId, urlOverride);
 }
 
 /** Ambil data Firestore + Sheet lalu gabungkan beserta statistik sumbernya. */
@@ -540,8 +864,7 @@ export async function fetchSheetConfig(classId: string): Promise<{ stageDeadline
   const idToken = await getIdToken();
   const separator = sheetUrl.includes('?') ? '&' : '?';
   const url = `${sheetUrl}${separator}action=config&classId=${encodeURIComponent(classId)}&idToken=${encodeURIComponent(idToken)}`;
-  const res = await fetch(url, { redirect: 'follow' });
-  const json = await parseAppsScriptJson(res);
+  const { json } = await requestAppsScript(url, { method: 'GET' });
   if (!json.ok && json.status !== 'ok' && json.status !== 'success') {
     throw new Error(json.error || json.message || 'Gagal membaca config dari Sheet');
   }
@@ -554,10 +877,10 @@ export async function lookupClassByCodePublic(code: string): Promise<{ id: strin
   if (!sheetUrl || !code || !code.trim()) return null;
   try {
     const separator = sheetUrl.includes('?') ? '&' : '?';
-    const res = await fetch(`${sheetUrl}${separator}action=classByCode&code=${encodeURIComponent(code.trim())}`, {
-      redirect: 'follow',
-    });
-    const json = await parseAppsScriptJson(res);
+    const { json } = await requestAppsScript(
+      `${sheetUrl}${separator}action=classByCode&code=${encodeURIComponent(code.trim())}`,
+      { method: 'GET' }
+    );
     return json.ok ? (json.class as any) : null;
   } catch {
     return null;
