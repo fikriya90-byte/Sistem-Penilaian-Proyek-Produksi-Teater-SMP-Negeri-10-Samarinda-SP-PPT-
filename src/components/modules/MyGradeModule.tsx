@@ -48,7 +48,9 @@ function isAssessmentOpen(stageDeadlines: any, stageId: ProductionStage) {
   const cfg = stageDeadlines?.[stageId];
   if (!cfg) return { open: false, reason: 'no-config' as const };
 
-  const isEnabled = cfg.assessmentEnabled === true || cfg.assessmentEnabled === 'true';
+  // Guru menyimpan 'enabled'; 'assessmentEnabled' dibaca untuk data lama.
+  const rawEnabled = cfg.enabled ?? cfg.assessmentEnabled;
+  const isEnabled = rawEnabled === true || rawEnabled === 'true';
   if (!isEnabled) return { open: false, reason: 'disabled' as const };
 
   let startMs: number | undefined;
