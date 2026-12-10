@@ -1,6 +1,6 @@
 // src/core/constants.ts
 
-// ✅ BARIS PALING PENTING UNTUK MEMPERBAIKI ERROR BUILD
+// ✅ EXPORT INI WAJIB ADA DI PALING ATAS
 export const TEACHER_INVITE_CODE = 'SPPPT-GURU-2025!';
 
 import { AssessorCategory, DivisionType, ProductionStage, UserRole } from './types';
