@@ -13,7 +13,7 @@ import {
   subscribeDeadlinesByClass,
   subscribeDeadlineSubmissionsByClass,
 } from '../../services/firestoreService';
-import { collection, query, where, onSnapshot } from 'firebase/firestore';
+import { collection, limit, query, where, onSnapshot } from 'firebase/firestore';
 import { db } from '../../core/firebase';
 import { ScheduleEvent } from '../../core/types';
 
@@ -178,30 +178,27 @@ export const DashboardReminder: React.FC<{ onNavigate: (module: string) => void 
         for (let i = 0, idx = 0; i < classIds.length; i += 30, idx++) {
           const chunk = classIds.slice(i, i + 30);
           unsubs.push(onSnapshot(
-            query(collection(db, 'bookings'), where('classId', 'in', chunk)),
+            query(collection(db, 'bookings'), where('classId', 'in', chunk), limit(100)),
             snap => {
               perChunk[idx] = snap.docs.map(d => ({ ...d.data(), id: d.id }));
               recompute();
-            }
+            },
+            err => console.warn('[DashboardReminder bookings teacher] error:', err)
           ));
         }
         unsubBookings = () => unsubs.forEach(u => u());
       } else {
-        unsubBookings = onSnapshot(query(collection(db, 'bookings')), snap => {
-          const all: any[] = snap.docs.map(d => ({ ...d.data(), id: d.id }));
-          const currentNow = new Date();
-          setPendingBookings(all.filter(b => b.status === 'PENDING'));
-          setOverdueBookings(all.filter(b => isBookingOverdue(b, currentNow)));
-        });
+        setPendingBookings([]);
+        setOverdueBookings([]);
       }
     } else if (activeClass) {
-      const qBookings = query(collection(db, 'bookings'), where('classId', '==', activeClass.id));
+      const qBookings = query(collection(db, 'bookings'), where('classId', '==', activeClass.id), limit(80));
       unsubBookings = onSnapshot(qBookings, snap => {
         const all = snap.docs.map(d => ({ ...d.data(), id: d.id }));
         const currentNow = new Date();
         const overdue = all.filter(b => isBookingOverdue(b, currentNow));
         setOverdueBookings(overdue);
-      });
+      }, err => console.warn('[DashboardReminder bookings] error:', err));
     }
 
     return () => { unsubDeadlines(); unsubSchedules(); unsubSubs(); unsubBookings(); };
@@ -215,18 +212,18 @@ export const DashboardReminder: React.FC<{ onNavigate: (module: string) => void 
 
   useEffect(() => {
     if (!user || !activeClass || isTeacher || isAdminRole) return;
-    const q = query(collection(db, 'kasSettings'), where('classId', '==', activeClass.id));
+    const q = query(collection(db, 'kasSettings'), where('classId', '==', activeClass.id), limit(5));
     const unsub = onSnapshot(q, snap => {
       if (snap.empty) { setKas(null); return; }
       const s: any = { ...snap.docs[0].data(), id: snap.docs[0].id };
       setKas(s.active ? s : null);
-    });
+    }, err => console.warn('[DashboardReminder kasSettings] error:', err));
     return () => unsub();
   }, [user, activeClass, isTeacher, isAdminRole]);
 
   useEffect(() => {
     if (!user || !activeClass) return;
-    const qInfo = query(collection(db, 'information'), where('classId', '==', activeClass.id));
+    const qInfo = query(collection(db, 'information'), where('classId', '==', activeClass.id), limit(40));
     const uInfo = onSnapshot(qInfo, snap => {
       const list = snap.docs.map(d => ({ ...d.data(), id: d.id }));
       list.sort((a: any, b: any) => {
@@ -234,24 +231,24 @@ export const DashboardReminder: React.FC<{ onNavigate: (module: string) => void 
         return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
       });
       setInformations(list);
-    });
+    }, err => console.warn('[DashboardReminder info] error:', err));
 
-    const qBroad = query(collection(db, 'broadcasts'), where('classId', '==', activeClass.id));
+    const qBroad = query(collection(db, 'broadcasts'), where('classId', '==', activeClass.id), limit(40));
     const uBroad = onSnapshot(qBroad, snap => {
       const list = snap.docs.map(d => ({ ...d.data(), id: d.id }));
       list.sort((a: any, b: any) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
       setBroadcasts(list);
-    });
+    }, err => console.warn('[DashboardReminder broadcasts] error:', err));
 
     return () => { uInfo(); uBroad(); };
   }, [user, activeClass]);
 
   useEffect(() => {
     if (!user) return;
-    const qNotif = query(collection(db, 'notifications'), where('userId', '==', user.uid));
+    const qNotif = query(collection(db, 'notifications'), where('userId', '==', user.uid), limit(50));
     const unsub = onSnapshot(qNotif, snap => {
       setNotifications(snap.docs.map(d => ({ ...d.data(), id: d.id })));
-    });
+    }, err => console.warn('[DashboardReminder notifications] error:', err));
     return () => unsub();
   }, [user]);
 
@@ -450,20 +447,20 @@ export const DashboardReminder: React.FC<{ onNavigate: (module: string) => void 
   if (!isOpen) {
     return (
       <button onClick={() => setIsOpen(true)}
-        className={`fixed bottom-24 lg:bottom-32 right-4 sm:right-6 z-30 flex items-center gap-2 px-4 py-3 rounded-full font-bold text-xs shadow-2xl hover:scale-105 transition print:hidden ${
-          totalUrgent > 0 ? 'bg-gradient-to-r from-rose-500 to-rose-700 text-white animate-pulse' : 'bg-gradient-to-r from-amber-500 to-orange-600 text-white'
+        className={`fixed bottom-24 lg:bottom-28 right-4 sm:right-6 z-30 flex items-center gap-2 px-4 py-2.5 rounded-full font-bold text-xs shadow-lg hover:scale-105 transition print:hidden border ${
+          totalUrgent > 0 ? 'bg-rose-600 border-rose-500 text-white' : 'bg-amber-500 border-amber-400 text-slate-950'
         }`}>
         {totalUrgent > 0 ? <Flame className="w-4 h-4" /> : <Bell className="w-4 h-4" />}
-        <span>{totalUrgent > 0 ? `${totalUrgent} Info Penting!` : visibleItems.length > 0 ? `${visibleItems.length} Pengingat` : 'Progress'}</span>
+        <span className="tabular-nums">{totalUrgent > 0 ? `${totalUrgent} Info Penting` : `${visibleItems.length} Pengingat`}</span>
       </button>
     );
   }
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-slate-950/70 backdrop-blur-sm overflow-y-auto">
-      <div className="w-full max-w-2xl bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-100 dark:border-slate-700 my-auto max-h-[92vh] flex flex-col overflow-hidden">
+      <div className="w-full max-w-2xl bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-700 my-auto max-h-[92vh] flex flex-col overflow-hidden">
         <div className={`p-5 text-white flex items-center justify-between shrink-0 ${
-          totalUrgent > 0 ? 'bg-gradient-to-r from-rose-500 via-rose-600 to-orange-600' : 'bg-gradient-to-r from-amber-500 via-amber-600 to-orange-600'
+          totalUrgent > 0 ? 'bg-gradient-to-r from-rose-600 to-rose-700' : 'bg-gradient-to-r from-amber-600 to-orange-600'
         }`}>
           <div className="flex items-center gap-3">
             <span className="p-2.5 rounded-xl bg-white/20 backdrop-blur-sm">
@@ -472,20 +469,19 @@ export const DashboardReminder: React.FC<{ onNavigate: (module: string) => void 
             <div>
               <p className="text-[10px] font-bold uppercase tracking-wider opacity-90">Selamat datang kembali</p>
               <h3 className="text-base font-black">{totalUrgent > 0 ? 'Ada Info Penting!' : 'Pengingat Hari Ini'}</h3>
-              <p className="text-[11px] opacity-90">{totalUrgent > 0 ? `${totalUrgent} item butuh perhatian segera` : `${visibleItems.length} item perlu perhatian Anda`}</p>
+              <p className="text-[11px] opacity-90 tabular-nums">{totalUrgent > 0 ? `${totalUrgent} item butuh perhatian segera` : `${visibleItems.length} item perlu perhatian Anda`}</p>
             </div>
           </div>
           <button onClick={() => setIsOpen(false)} className="p-1.5 rounded-lg hover:bg-white/20 transition"><X className="w-5 h-5" /></button>
         </div>
 
         <div className="flex-1 overflow-y-auto p-4 space-y-3">
-          {/* ✅ OVERDUE BOOKING — paling urgent */}
           {overdueBookingItems.length > 0 && (
-            <div className="rounded-2xl border-2 border-rose-600 dark:border-rose-500 overflow-hidden bg-white dark:bg-slate-900 animate-pulse">
-              <div className="p-3 bg-gradient-to-r from-rose-600 to-rose-800 text-white flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 animate-pulse" />
+            <div className="rounded-xl border border-rose-500 overflow-hidden bg-white dark:bg-slate-900">
+              <div className="p-3 bg-rose-600 text-white flex items-center gap-2">
+                <AlertCircle className="w-4 h-4" />
                 <span className="text-xs font-extrabold uppercase tracking-wide">Alat Terlambat ({overdueBookingItems.length})</span>
-                <span className="text-[10px] font-bold bg-white/25 px-2 py-0.5 rounded-full ml-auto">SEGERA</span>
+                <span className="text-[10px] font-bold bg-white/25 px-2 py-0.5 rounded-md ml-auto">SEGERA</span>
               </div>
               <div className="divide-y divide-slate-100 dark:divide-slate-700">
                 {overdueBookingItems.map(item => (
@@ -515,9 +511,9 @@ export const DashboardReminder: React.FC<{ onNavigate: (module: string) => void 
 
           {/* NOTIFIKASI PENTING */}
           {importantNotifItems.length > 0 && (
-            <div className="rounded-2xl border-2 border-rose-400 dark:border-rose-500/60 overflow-hidden bg-white dark:bg-slate-900">
-              <div className="p-3 bg-gradient-to-r from-rose-600 to-rose-700 text-white flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 animate-pulse" />
+            <div className="rounded-xl border border-rose-300 dark:border-rose-500/50 overflow-hidden bg-white dark:bg-slate-900">
+              <div className="p-3 bg-rose-600 text-white flex items-center gap-2">
+                <AlertCircle className="w-4 h-4" />
                 <span className="text-xs font-extrabold uppercase tracking-wide">Notifikasi Penting ({importantNotifItems.length})</span>
               </div>
               <div className="divide-y divide-slate-100 dark:divide-slate-700">
@@ -540,11 +536,11 @@ export const DashboardReminder: React.FC<{ onNavigate: (module: string) => void 
 
           {/* URGENT — deadline tugas */}
           {urgentItems.length > 0 && (
-            <div className="rounded-2xl border-2 border-rose-400 dark:border-rose-500/60 overflow-hidden bg-white dark:bg-slate-900">
-              <div className="p-3 bg-gradient-to-r from-rose-500 to-rose-700 text-white flex items-center gap-2">
-                <Flame className="w-4 h-4 animate-pulse" />
+            <div className="rounded-xl border border-rose-300 dark:border-rose-500/50 overflow-hidden bg-white dark:bg-slate-900">
+              <div className="p-3 bg-rose-600 text-white flex items-center gap-2">
+                <Flame className="w-4 h-4" />
                 <span className="text-xs font-extrabold uppercase tracking-wide">Deadline Mendesak (≤3 hari)</span>
-                <span className="text-[10px] font-bold bg-white/25 px-2 py-0.5 rounded-full ml-auto">{urgentItems.length}</span>
+                <span className="text-[10px] font-bold bg-white/25 px-2 py-0.5 rounded-md ml-auto">{urgentItems.length}</span>
               </div>
               <div className="divide-y divide-slate-100 dark:divide-slate-700">
                 {urgentItems.map(item => {

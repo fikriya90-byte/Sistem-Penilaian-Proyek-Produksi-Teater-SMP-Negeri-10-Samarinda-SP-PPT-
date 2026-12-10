@@ -58,6 +58,7 @@ import { ActivityCalendarModule } from './components/modules/ActivityCalendarMod
 
 // ✅ IMPORT ANTRIAN
 import { firestoreQueue } from './core/firestoreQueue';
+import { useOfflineOutbox, useOnlineStatus } from './hooks/usePWA';
 
 const NAV_STORAGE_KEY = 'spppt-current-module';
 const VIEW_STORAGE_KEY = 'spppt-view';
@@ -65,28 +66,43 @@ const VIEW_STORAGE_KEY = 'spppt-view';
 const WELCOME_MODULES = ['dashboard', 'informasi', 'notifikasi', 'panduan', 'pengaturan', 'aktivitas', 'notulensi', 'backup', 'inter-class', 'debug-users', 'welcome-broadcast', 'welcome-booking'];
 const IN_CLASS_MODULES = ['nilai', 'nilai-saya', 'absensi', 'statistik-absensi', 'kas', 'rab', 'tugas', 'progress-tugas', 'jadwal', 'master-timeline', 'content-schedule', 'division-schedule', 'director-timeline', 'properti', 'musik', 'rias', 'busana', 'broadcast', 'aduan', 'dokumen', 'struktur', 'studio', 'kelola-siswa', 'kelola-tahapan', 'jadwal-penilaian', 'moderasi', 'booking', 'admin-dashboard', 'rekap-nilai', 'template-hub', 'activity-calendar'];
 
-// ✅ KOMPONEN INDIKATOR ANTRIAN
+// ✅ KOMPONEN INDIKATOR ANTRIAN GABUNGAN (Firestore + Outbox Offline)
 const QueueIndicator = () => {
-  const [count, setCount] = useState(0);
+  const [fsCount, setFsCount] = useState(0);
+  const { count: outboxCount, flushing, flushNow } = useOfflineOutbox();
+  const isOnline = useOnlineStatus();
+
   useEffect(() => {
-    return firestoreQueue.subscribe(setCount);
+    return firestoreQueue.subscribe(setFsCount);
   }, []);
 
-  if (count === 0) return null;
+  const total = fsCount + outboxCount;
+  if (total === 0) return null;
 
   return (
-    <div className="fixed top-20 right-4 z-[999] bg-amber-500 text-slate-950 px-4 py-2.5 rounded-xl text-xs font-bold shadow-xl animate-pulse flex items-center gap-2 border-2 border-amber-400">
-      <Clock className="w-4 h-4 animate-spin" />
-      Menyinkronkan data ({count} antrian)...
-    </div>
+    <button
+      type="button"
+      onClick={() => {
+        if (isOnline && outboxCount > 0 && !flushing) {
+          flushNow().catch(() => {});
+        }
+      }}
+      className="fixed bottom-20 left-4 lg:bottom-6 lg:left-6 z-[999] bg-slate-900/95 dark:bg-amber-500 text-white dark:text-slate-950 px-3.5 py-2 rounded-xl text-xs font-bold shadow-xl flex items-center gap-2 border border-amber-400/50 backdrop-blur-md"
+      title={isOnline ? 'Klik untuk sinkronkan antrean sekarang' : 'Menunggu koneksi internet untuk sinkronisasi'}
+    >
+      <Clock className={`w-3.5 h-3.5 ${flushing || (isOnline && fsCount > 0) ? 'animate-spin' : ''}`} />
+      <span className="tabular-nums">
+        {isOnline ? `Menyinkronkan (${total} antrean)` : `${total} antrean offline`}
+      </span>
+    </button>
   );
 };
 
 const LoadingScreen = ({ text }: { text: string }) => (
-  <div className="min-h-screen flex flex-col items-center justify-center bg-slate-950 text-white p-4">
-    <div className="w-14 h-14 border-4 border-amber-500 border-t-transparent rounded-full animate-spin mb-4" />
-    <h2 className="text-lg font-black tracking-tight text-amber-400">{text}</h2>
-    <p className="text-xs text-slate-400 mt-1">Sistem Penilaian Produksi Teater SMPN 10 Samarinda</p>
+  <div className="min-h-screen flex flex-col items-center justify-center bg-slate-950/85 backdrop-blur-md text-white p-4">
+    <div className="w-12 h-12 border-4 border-amber-500 border-t-transparent rounded-full animate-spin mb-4" />
+    <h2 className="text-lg font-black tracking-tight text-amber-400 font-display">{text}</h2>
+    <p className="text-xs text-slate-300 mt-1">Sistem Penilaian Produksi Teater SMPN 10 Samarinda</p>
   </div>
 );
 
@@ -123,7 +139,7 @@ const WelcomeLayout: React.FC<{
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-transparent flex flex-col antialiased pb-16 lg:pb-0">
+    <div className="min-h-screen bg-transparent flex flex-col antialiased pb-16 lg:pb-0">
       <Navbar onToggleSidebar={() => setIsSidebarOpen(!isSidebarOpen)} onNavigate={onNavigate} view="welcome" />
       <div className="flex-1 flex max-w-7xl w-full mx-auto">
         <Sidebar currentModule={currentModule} onNavigate={onNavigate} isOpen={isSidebarOpen} onClose={() => setIsSidebarOpen(false)} mode="welcome" />
@@ -183,11 +199,16 @@ const MainLayout: React.FC = () => {
 
   useEffect(() => {
     if (!user || !activeClass) return;
-    const run = () => { import('./utils/reminder').then(({ runAllReminders }) => runAllReminders(activeClass.id).catch(console.warn)).catch(console.warn); };
-    const initialTimer = setTimeout(run, 3000);
-    const interval = setInterval(run, 30 * 60 * 1000);
+    const isStaff = isTeacher || isGuruPengampu || isAdminRole;
+    const run = () => {
+      import('./utils/reminder')
+        .then(({ runAllReminders }) => runAllReminders(activeClass.id, isStaff).catch(console.warn))
+        .catch(console.warn);
+    };
+    const initialTimer = setTimeout(run, 4000);
+    const interval = setInterval(run, 60 * 60 * 1000);
     return () => { clearTimeout(initialTimer); clearInterval(interval); };
-  }, [user?.uid, activeClass?.id]);
+  }, [user?.uid, activeClass?.id, isTeacher, isGuruPengampu, isAdminRole]);
 
   const handleNavigate = useCallback((target: string) => {
     const st = stateRef.current;
@@ -218,8 +239,8 @@ const MainLayout: React.FC = () => {
   if (isAdminRole) {
     return (
       <>
-        <QueueIndicator /> {/* ✅ INDIKATOR ANTRIAN */}
-        <div className="min-h-screen bg-slate-50 dark:bg-transparent flex flex-col antialiased pb-16 lg:pb-0">
+        <QueueIndicator />
+        <div className="min-h-screen bg-transparent flex flex-col antialiased pb-16 lg:pb-0">
           <Navbar onToggleSidebar={() => setIsSidebarOpen(!isSidebarOpen)} onNavigate={handleNavigate} />
           <div className="flex-1 flex max-w-7xl w-full mx-auto">
             <Sidebar currentModule={currentModule} onNavigate={handleNavigate} isOpen={isSidebarOpen} onClose={() => setIsSidebarOpen(false)} />
@@ -306,8 +327,8 @@ const MainLayout: React.FC = () => {
 
   return (
     <>
-      <QueueIndicator /> {/* ✅ INDIKATOR ANTRIAN */}
-      <div className="min-h-screen bg-slate-50 dark:bg-transparent flex flex-col antialiased pb-16 lg:pb-0">
+      <QueueIndicator />
+      <div className="min-h-screen bg-transparent flex flex-col antialiased pb-16 lg:pb-0">
         <Navbar onToggleSidebar={() => setIsSidebarOpen(!isSidebarOpen)} onNavigate={handleNavigate} view="in-class" onExitClass={handleExitClass} />
         <div className="flex-1 flex max-w-7xl w-full mx-auto">
           <Sidebar currentModule={currentModule} onNavigate={handleNavigate} isOpen={isSidebarOpen} onClose={() => setIsSidebarOpen(false)} mode="in-class" />
@@ -332,7 +353,7 @@ const MainLayout: React.FC = () => {
           </button>
         </div>
 
-        <div className="fixed bottom-0 left-0 right-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200/80 px-2 py-1.5 flex items-center justify-around lg:hidden shadow-lg print:hidden">
+        <div className="fixed bottom-0 left-0 right-0 z-30 bg-white/88 dark:bg-slate-900/90 backdrop-blur-xl border-t border-slate-200/70 dark:border-slate-700/70 px-2 py-1.5 flex items-center justify-around lg:hidden shadow-lg print:hidden">
           <button onClick={() => handleNavigate('dashboard')} className={`flex flex-col items-center p-1 rounded-xl transition ${currentModule === 'dashboard' ? 'text-amber-600 font-bold' : 'text-slate-500'}`}><Home className="w-5 h-5" /><span className="text-[10px] mt-0.5">Beranda</span></button>
           <button onClick={() => handleNavigate('informasi')} className={`flex flex-col items-center p-1 rounded-xl transition ${currentModule === 'informasi' ? 'text-amber-600 font-bold' : 'text-slate-500'}`}><Megaphone className="w-5 h-5" /><span className="text-[10px] mt-0.5">Info</span></button>
           <button onClick={() => handleNavigate('notifikasi')} className={`flex flex-col items-center p-1 rounded-xl transition ${currentModule === 'notifikasi' ? 'text-amber-600 font-bold' : 'text-slate-500'}`}><Bell className="w-5 h-5" /><span className="text-[10px] mt-0.5">Notif</span></button>

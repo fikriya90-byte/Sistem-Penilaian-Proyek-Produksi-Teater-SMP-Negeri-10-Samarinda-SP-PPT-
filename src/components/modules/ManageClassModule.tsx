@@ -8,12 +8,16 @@ import { useAuth } from '../../core/authContext';
 import { useToast } from '../common/Toast';
 import { ClassRoom } from '../../core/types';
 import {
-  doc, setDoc, deleteDoc, collection, query, where, getDocs, onSnapshot,
+  doc, setDoc, deleteDoc, collection, query, where, getDocs,
 } from 'firebase/firestore';
 import { db } from '../../core/firebase';
-import { recordAuditLog } from '../../services/firestoreService';
+import {
+  fetchUsersByClass,
+  invalidateClassesCache,
+  invalidateUsersCache,
+  recordAuditLog,
+} from '../../services/firestoreService';
 import { PhotoUploadModal } from '../common/PhotoUploadModal';
-import { doc as firestoreDoc, getDoc } from 'firebase/firestore';
 import { AllClassRecapSection } from './AllClassRecapSection';
 
 interface ManageClassModuleProps {
@@ -42,31 +46,43 @@ export const ManageClassModule: React.FC<ManageClassModuleProps> = ({
   const [studentCountMap, setStudentCountMap] = useState<Record<string, number>>({});
   const [logoMap, setLogoMap] = useState<Record<string, string>>({});
   const [logoModalClass, setLogoModalClass] = useState<ClassRoom | null>(null);
+  const [deleteTargetClass, setDeleteTargetClass] = useState<ClassRoom | null>(null);
+  const [deleteConfirmInput, setDeleteConfirmInput] = useState('');
+  const [deleting, setDeleting] = useState(false);
 
+  // Hemat kuota: gunakan cache fetchUsersByClass & baca kerabatLogo langsung dari object ClassRoom
   useEffect(() => {
     if (classes.length === 0) return;
-    const unsubs: (() => void)[] = [];
-    classes.forEach(c => {
-      const q = query(collection(db, 'users'), where('classId', '==', c.id));
-      const unsub = onSnapshot(q, snap => {
-        const count = snap.docs.filter(d => {
-          const r = d.data().role;
-          return r !== 'Guru Pengampu' && r !== 'Admin' && r !== 'Super Admin';
-        }).length;
-        setStudentCountMap(prev => ({ ...prev, [c.id]: count }));
-      });
-      unsubs.push(unsub);
+    let cancelled = false;
 
-      (async () => {
-        try {
-          const snap = await getDoc(firestoreDoc(db, 'classes', c.id));
-          if (snap.exists() && snap.data().kerabatLogo) {
-            setLogoMap(prev => ({ ...prev, [c.id]: snap.data().kerabatLogo }));
-          }
-        } catch { /* ignore */ }
-      })();
+    const initialLogos: Record<string, string> = {};
+    classes.forEach(c => {
+      if (c.kerabatLogo) initialLogos[c.id] = c.kerabatLogo;
     });
-    return () => unsubs.forEach(u => u());
+    if (Object.keys(initialLogos).length > 0) {
+      setLogoMap(prev => ({ ...initialLogos, ...prev }));
+    }
+
+    (async () => {
+      const counts: Record<string, number> = {};
+      await Promise.all(
+        classes.map(async (c) => {
+          try {
+            const list = await fetchUsersByClass(c.id);
+            counts[c.id] = list.filter(u => !['Guru Pengampu', 'Guru Pembina', 'Admin', 'Super Admin'].includes(u.role)).length;
+          } catch {
+            counts[c.id] = c.totalStudents || 0;
+          }
+        })
+      );
+      if (!cancelled) {
+        setStudentCountMap(counts);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
   }, [classes]);
 
   const generateCode = () => {
@@ -94,38 +110,56 @@ export const ManageClassModule: React.FC<ManageClassModuleProps> = ({
   };
 
   const handleDelete = async (c: ClassRoom) => {
-    const userQ = query(collection(db, 'users'), where('classId', '==', c.id));
-    const userSnap = await getDocs(userQ);
-    const studentCount = userSnap.docs.filter(d => {
-      const r = d.data().role;
-      return r !== 'Guru Pengampu' && r !== 'Admin' && r !== 'Super Admin';
-    }).length;
+    try {
+      const cachedOrLive = await fetchUsersByClass(c.id);
+      const studentCount = cachedOrLive.filter(u => !['Guru Pengampu', 'Guru Pembina', 'Admin', 'Super Admin'].includes(u.role)).length;
 
-    if (studentCount > 0) {
-      showToast(`Kelas ${c.name} masih memiliki ${studentCount} siswa. Pindahkan atau hapus siswa terlebih dahulu.`, 'warning');
-      return;
+      if (studentCount > 0) {
+        showToast(`Kelas ${c.name} masih memiliki ${studentCount} siswa. Pindahkan atau hapus siswa terlebih dahulu.`, 'warning');
+        return;
+      }
+    } catch {
+      const userQ = query(collection(db, 'users'), where('classId', '==', c.id));
+      const userSnap = await getDocs(userQ);
+      const studentCount = userSnap.docs.filter(d => {
+        const r = d.data().role;
+        return r !== 'Guru Pengampu' && r !== 'Admin' && r !== 'Super Admin';
+      }).length;
+      if (studentCount > 0) {
+        showToast(`Kelas ${c.name} masih memiliki ${studentCount} siswa. Pindahkan atau hapus siswa terlebih dahulu.`, 'warning');
+        return;
+      }
     }
 
-    const confirmCode = prompt(`HAPUS KELAS "${c.name}"?\n\n⚠️ Tindakan ini TIDAK BISA DIBATALKAN!\n\nUntuk konfirmasi, ketik kode kelas berikut:\n${c.code}`);
+    setDeleteTargetClass(c);
+    setDeleteConfirmInput('');
+  };
 
-    if (confirmCode === null) return;
-
-    if (confirmCode.trim().toUpperCase() !== c.code.toUpperCase()) {
+  const handleConfirmDeleteClass = async () => {
+    if (!deleteTargetClass) return;
+    if (deleteConfirmInput.trim().toUpperCase() !== deleteTargetClass.code.toUpperCase()) {
       showToast('Kode kelas tidak cocok. Penghapusan dibatalkan.', 'error');
       return;
     }
 
+    setDeleting(true);
     try {
-      await deleteDoc(doc(db, 'classes', c.id));
+      await deleteDoc(doc(db, 'classes', deleteTargetClass.id));
+      invalidateClassesCache();
+      invalidateUsersCache(deleteTargetClass.id);
       await recordAuditLog({
         userId: user!.uid, userName: user!.displayName, role: user!.role,
-        action: 'DELETE', targetType: 'Class', targetId: c.id,
-        details: `Menghapus kelas: ${c.name} (${c.code})`,
+        action: 'DELETE', targetType: 'Class', targetId: deleteTargetClass.id,
+        details: `Menghapus kelas: ${deleteTargetClass.name} (${deleteTargetClass.code})`,
       });
       await reloadClasses();
-      showToast(`Kelas ${c.name} berhasil dihapus.`, 'success');
+      showToast(`Kelas ${deleteTargetClass.name} berhasil dihapus.`, 'success');
+      setDeleteTargetClass(null);
+      setDeleteConfirmInput('');
     } catch (err: any) {
       showToast('Gagal menghapus: ' + (err?.message || 'Unknown'), 'error');
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -150,6 +184,7 @@ export const ManageClassModule: React.FC<ManageClassModuleProps> = ({
         kerabatKerja: editingClass?.kerabatKerja || '',
       };
       await setDoc(doc(db, 'classes', classId), newClass, { merge: true });
+      invalidateClassesCache();
       await recordAuditLog({
         userId: user.uid, userName: user.displayName, role: user.role,
         action: editingClass ? 'UPDATE' : 'CREATE', targetType: 'Class', targetId: classId,
@@ -176,6 +211,8 @@ export const ManageClassModule: React.FC<ManageClassModuleProps> = ({
 
   const handleRefresh = async () => {
     setRefreshing(true);
+    invalidateClassesCache();
+    invalidateUsersCache();
     await reloadClasses();
     setRefreshing(false);
     showToast('Data diperbarui.', 'info');
@@ -208,32 +245,32 @@ export const ManageClassModule: React.FC<ManageClassModuleProps> = ({
     <div className="space-y-6">
       {/* HERO */}
       {embedded && (
-        <div className="p-6 sm:p-8 rounded-3xl bg-gradient-to-br from-slate-900 via-slate-800 to-amber-950 text-white shadow-xl border border-amber-500/20">
-          <div className="flex items-center gap-2 mb-2 flex-wrap">
-            <span className="px-3 py-1 rounded-full text-xs font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30 flex items-center gap-1.5">
-              <BookOpen className="w-3.5 h-3.5 text-amber-400" />
-              Kelola Kelas
-            </span>
-            <span className="text-xs text-slate-400">T.A. 2025/2026</span>
-          </div>
-          <h1 className="text-2xl sm:text-3xl font-black tracking-tight">
-            Daftar Kelas Anda
-          </h1>
-          <p className="text-xs sm:text-sm text-slate-300 mt-1.5 max-w-xl leading-relaxed">
-            Buat, edit, atau hapus kelas. Untuk mengelola siswa, masuk dulu ke kelas lalu pilih "Kelola Siswa".
-          </p>
-
-          {/* ✅ TOMBOL VERIFIKASI BOOKING LINTAS KELAS */}
-          {onNavigate && (
-            <div className="mt-5">
-              <button 
-                onClick={() => onNavigate('welcome-booking')}
-                className="px-5 py-3 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-bold text-sm flex items-center gap-2 shadow-lg transition hover:scale-105"
-              >
-                <Calendar className="w-5 h-5" /> Verifikasi Booking Alat (Semua Kelas)
-              </button>
+        <div className="p-6 sm:p-8 rounded-2xl bg-slate-900/90 backdrop-blur-md text-white shadow-xl border border-amber-500/25">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <div className="flex items-center gap-2 mb-2 flex-wrap">
+                <span className="px-2.5 py-0.5 rounded-md text-[11px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30 inline-flex items-center gap-1.5">
+                  <BookOpen className="w-3.5 h-3.5 text-amber-400" />
+                  Beranda Guru
+                </span>
+                <span className="text-xs text-slate-400 font-medium">T.A. 2025/2026</span>
+              </div>
+              <h1 className="text-2xl sm:text-3xl font-black tracking-tight font-serif">
+                Kelola Kelas & Rekap Produksi
+              </h1>
+              <p className="text-xs sm:text-sm text-slate-300 mt-1.5 max-w-xl leading-relaxed">
+                Pantau rekap seluruh kelas, buka kelas untuk menilai siswa, atau kelola peminjaman alat lintas kelas.
+              </p>
             </div>
-          )}
+            {onNavigate && (
+              <button
+                onClick={() => onNavigate('welcome-booking')}
+                className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-2 shadow-md transition shrink-0 self-start sm:self-center"
+              >
+                <Calendar className="w-4 h-4" /> Verifikasi Booking Alat
+              </button>
+            )}
+          </div>
         </div>
       )}
 
@@ -432,6 +469,50 @@ export const ManageClassModule: React.FC<ManageClassModuleProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL KONFIRMASI HAPUS KELAS */}
+      {deleteTargetClass && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-slate-950/70 backdrop-blur-sm">
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-rose-200 dark:border-rose-500/30 p-6">
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="text-base font-extrabold text-rose-700 dark:text-rose-400 flex items-center gap-2">
+                <AlertTriangle className="w-5 h-5" /> Hapus Kelas {deleteTargetClass.name}?
+              </h3>
+              <button onClick={() => setDeleteTargetClass(null)} className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed mb-3">
+              Tindakan ini tidak dapat dibatalkan. Untuk konfirmasi, ketik kode kelas{' '}
+              <span className="font-mono font-bold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800">{deleteTargetClass.code}</span> di bawah ini:
+            </p>
+            <input
+              type="text"
+              value={deleteConfirmInput}
+              onChange={(e) => setDeleteConfirmInput(e.target.value.toUpperCase())}
+              placeholder={`Ketik ${deleteTargetClass.code}`}
+              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-mono font-bold uppercase mb-4"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDeleteTargetClass(null)}
+                className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={deleting || deleteConfirmInput.trim().toUpperCase() !== deleteTargetClass.code.toUpperCase()}
+                onClick={handleConfirmDeleteClass}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs shadow-sm disabled:opacity-50"
+              >
+                {deleting ? 'Menghapus...' : 'Hapus Permanen'}
+              </button>
+            </div>
           </div>
         </div>
       )}

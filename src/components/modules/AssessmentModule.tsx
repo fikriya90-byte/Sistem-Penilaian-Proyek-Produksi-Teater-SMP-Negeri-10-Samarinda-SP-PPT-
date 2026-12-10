@@ -15,7 +15,7 @@ import {
   resolveAccumulationWeights,
 } from '../../core/gradingEngine';
 import { AssessmentRecord, ProductionStage, UserProfile } from '../../core/types';
-import { fetchUsersByClass, fetchAllUsers, recordAuditLog } from '../../services/firestoreService';
+import { fetchUsersByClass, invalidateUsersCache, recordAuditLog } from '../../services/firestoreService';
 import { collection, query, where, doc } from 'firebase/firestore';
 import { qOnSnapshot, qSetDoc } from '../../core/firestoreQueue';
 import {
@@ -110,12 +110,7 @@ export const AssessmentModule: React.FC = () => {
 
     (async () => {
       try {
-        let list = await fetchUsersByClass(activeClass.id);
-        if (!list || list.length === 0) {
-          const all = await fetchAllUsers();
-          const n = (activeClass.name || '').toLowerCase().trim();
-          list = all.filter(u => u.classId === activeClass.id || (u.className || '').toLowerCase().trim() === n);
-        }
+        const list = await fetchUsersByClass(activeClass.id);
         setStudents(list.filter(s => !['Guru Pengampu', 'Guru Pembina', 'Admin', 'Super Admin'].includes(s.role)));
       } catch { setStudents([]); }
     })();
@@ -259,7 +254,11 @@ export const AssessmentModule: React.FC = () => {
       const via = await saveAssessmentWithBackup(assessmentRecord, () =>
         qSetDoc(doc(db, 'assessments', customId), assessmentRecord, { merge: true })
       );
-      if (via === 'sheet') showToast('Disimpan ke cadangan, akan disinkron otomatis.', 'warning');
+      if (via === 'sheet') {
+        showToast('Disimpan ke cadangan Google Sheet, akan disinkron otomatis.', 'warning');
+      } else if (via === 'outbox') {
+        showToast('Perangkat offline — nilai masuk antrean & akan otomatis dikirim saat online.', 'info');
+      }
 
       const newDrafts = { ...drafts };
       delete newDrafts[selectedStudent.uid];
@@ -325,10 +324,12 @@ export const AssessmentModule: React.FC = () => {
         comment: perfComment.trim(),
       });
 
-      await saveAssessmentWithBackup(groupRecord, () =>
+      const groupVia = await saveAssessmentWithBackup(groupRecord, () =>
         qSetDoc(doc(db, 'assessments', groupRecord.id), groupRecord, { merge: true })
       );
-      await backupRecordToSheetBestEffort(groupRecord);
+      if (groupVia === 'firestore') {
+        await backupRecordToSheetBestEffort(groupRecord);
+      }
 
       await recordAuditLog({
         userId: user.uid,
@@ -402,10 +403,24 @@ export const AssessmentModule: React.FC = () => {
             </div>
           </div>
           <div className="flex items-center gap-2 flex-wrap">
-            <button onClick={handleRekap} className="px-3 py-2 rounded-xl bg-blue-500 hover:bg-blue-600 text-white font-bold text-xs flex items-center gap-1.5">
+            <button onClick={handleRekap} className="px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs flex items-center gap-1.5 transition">
               <Download className="w-3.5 h-3.5" /> Rekap Excel
             </button>
-            <button onClick={() => window.location.reload()} className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-bold text-xs">
+            <button
+              onClick={async () => {
+                if (!activeClass) return;
+                invalidateUsersCache(activeClass.id);
+                try {
+                  const list = await fetchUsersByClass(activeClass.id, true);
+                  setStudents(list.filter(s => !['Guru Pengampu', 'Guru Pembina', 'Admin', 'Super Admin'].includes(s.role)));
+                  showToast('Data siswa & penilaian diperbarui.', 'info');
+                } catch {
+                  showToast('Gagal menyegarkan data (mode offline).', 'warning');
+                }
+              }}
+              className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs transition"
+              title="Segarkan Data"
+            >
               <RefreshCw className="w-3.5 h-3.5" />
             </button>
           </div>

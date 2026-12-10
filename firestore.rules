@@ -495,6 +495,112 @@ service cloud.firestore {
     }
 
     // ==========================================
+    // 12c. MODUL AKTIF TAMBAHAN (KAS, INFO, NOTULENSI, STUDIO, RAB, EQUIPMENT)
+    // ==========================================
+    match /broadcasts/{broadcastId}/replies/{replyId} {
+      allow read, create: if isSignedIn();
+      allow update, delete: if isTeacherOrAdmin() || resource.data.senderId == request.auth.uid;
+    }
+
+    match /information/{infoId} {
+      allow read: if isSignedIn() && isSameClass(resource.data.classId);
+      allow create, update: if isSignedIn() && isSameClass(request.resource.data.classId) && (
+        isTeacherOrAdmin() || isPimprod() || isSekretaris() || isSutradara() || isKoordinator()
+      );
+      allow delete: if isTeacherOrAdmin() || resource.data.authorId == request.auth.uid;
+    }
+
+    match /crossClassBroadcasts/{docId} {
+      allow read: if isSignedIn();
+      allow create, update, delete: if isTeacherOrAdmin() || isPimprod() || isSekretaris() || isSutradara();
+    }
+
+    match /notulensi/{docId} {
+      allow read: if isSignedIn() && isSameClass(resource.data.classId);
+      allow create, update: if isSignedIn() && isSameClass(request.resource.data.classId) && (
+        isTeacherOrAdmin() || isPimprod() || isSekretaris() || isSutradara() || isKoordinator()
+      );
+      allow delete: if isTeacherOrAdmin() || isSekretaris() || isPimprod();
+    }
+
+    match /kasSettings/{docId} {
+      allow read: if isSignedIn() && isSameClass(resource.data.classId);
+      allow create, update: if isSignedIn() && isSameClass(request.resource.data.classId) && (
+        isTeacherOrAdmin() || isPimprod() || isBendahara()
+      );
+      allow delete: if isTeacherOrAdmin() || isBendahara();
+    }
+
+    match /kasPeriods/{docId} {
+      allow read: if isSignedIn() && isSameClass(resource.data.classId);
+      allow create, update: if isSignedIn() && isSameClass(request.resource.data.classId) && (
+        isTeacherOrAdmin() || isPimprod() || isBendahara()
+      );
+      allow delete: if isTeacherOrAdmin() || isBendahara();
+    }
+
+    match /cashEntries/{docId} {
+      allow read: if isSignedIn() && isSameClass(resource.data.classId);
+      allow create, update: if isSignedIn() && isSameClass(request.resource.data.classId) && (
+        isTeacherOrAdmin() || isPimprod() || isBendahara()
+      );
+      allow delete: if isTeacherOrAdmin() || isBendahara();
+    }
+
+    match /rabItems/{docId} {
+      allow read: if isSignedIn() && isSameClass(resource.data.classId);
+      allow create, update: if isSignedIn() && isSameClass(request.resource.data.classId) && (
+        isTeacherOrAdmin() || isPimprod() || isBendahara() || isKoordinator()
+      );
+      allow delete: if isTeacherOrAdmin() || isBendahara();
+    }
+
+    match /rabDocuments/{docId} {
+      allow read: if isSignedIn() && isSameClass(resource.data.classId);
+      allow create, update: if isSignedIn() && isSameClass(request.resource.data.classId) && (
+        isTeacherOrAdmin() || isPimprod() || isBendahara()
+      );
+      allow delete: if isTeacherOrAdmin() || isBendahara();
+    }
+
+    match /properties/{docId} {
+      allow read: if isSignedIn() && isSameClass(resource.data.classId);
+      allow create, update: if isSignedIn() && isSameClass(request.resource.data.classId);
+      allow delete: if isTeacherOrAdmin() || isPimprod() || isKoordinator();
+    }
+
+    match /musicCues/{docId} {
+      allow read: if isSignedIn() && isSameClass(resource.data.classId);
+      allow create, update: if isSignedIn() && isSameClass(request.resource.data.classId);
+      allow delete: if isTeacherOrAdmin() || isPimprod() || isKoordinator();
+    }
+
+    match /faceCharts/{docId} {
+      allow read: if isSignedIn() && isSameClass(resource.data.classId);
+      allow create, update: if isSignedIn() && isSameClass(request.resource.data.classId);
+      allow delete: if isTeacherOrAdmin() || isPimprod() || isKoordinator();
+    }
+
+    match /timelineConfigs/{docId} {
+      allow read: if isSignedIn() && isSameClass(resource.data.classId);
+      allow create, update: if isSignedIn() && isSameClass(request.resource.data.classId) && (
+        isTeacherOrAdmin() || isPimprod() || isSekretaris() || isSutradara()
+      );
+      allow delete: if isTeacherOrAdmin() || isPimprod();
+    }
+
+    match /equipment/{docId} {
+      allow read: if isSignedIn();
+      allow create, update, delete: if isTeacherOrAdmin() || isPimprod() || isKoordinator();
+    }
+
+    match /driveSubmissions/{docId} {
+      allow read: if isSignedIn() && isSameClass(resource.data.classId);
+      allow create, update: if isSignedIn() && isSameClass(request.resource.data.classId);
+      allow delete: if isTeacherOrAdmin() || resource.data.studentId == request.auth.uid;
+    }
+
+    // ==========================================
     // 13. CONNECTION HEALTHCHECK
     // ==========================================
     match /test/{docId} {

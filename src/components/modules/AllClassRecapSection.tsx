@@ -26,6 +26,9 @@ import {
   SheetDiagnosticsResult,
 } from '../../core/sheetBackup';
 import { exportMultiSheetXLSX, XLSXSheet } from '../../utils/exportXLSX';
+import { CacheKeys, getCached, isBrowserOnline, setCached } from '../../core/offlineCache';
+
+const RECAP_TTL_MS = 5 * 60 * 1000;
 
 interface AllClassRecapSectionProps {
   classes: ClassRoom[];
@@ -78,6 +81,14 @@ export const AllClassRecapSection: React.FC<AllClassRecapSectionProps> = ({
   const [lastSyncText, setLastSyncText] = useState<string | null>(null);
 
   useEffect(() => {
+    const cached = getCached<ClassRecapSummary[]>(CacheKeys.allClassRecap(), RECAP_TTL_MS, true);
+    if (cached.data && cached.data.length > 0 && summaries.length === 0) {
+      setSummaries(cached.data);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
     setSelectedClassIds(prev => {
       const validIds = new Set(classes.map(c => c.id));
       const kept = prev.filter(id => validIds.has(id));
@@ -91,10 +102,20 @@ export const AllClassRecapSection: React.FC<AllClassRecapSectionProps> = ({
       return;
     }
 
+    const cached = getCached<ClassRecapSummary[]>(CacheKeys.allClassRecap(), RECAP_TTL_MS, true);
+    if (!showFeedback && cached.data && cached.data.length > 0) {
+      setSummaries(cached.data);
+      if (!isBrowserOnline() || !cached.isStale) {
+        return;
+      }
+    }
+
     setLoading(true);
     setSheetLoading(true);
     try {
-      await loadSharedSheetBackupUrl().catch(() => '');
+      if (isBrowserOnline()) {
+        await loadSharedSheetBackupUrl().catch(() => '');
+      }
       const activeUrl = getSheetBackupUrl();
       setSheetUrlInput(activeUrl);
 
@@ -220,8 +241,9 @@ export const AllClassRecapSection: React.FC<AllClassRecapSectionProps> = ({
       );
 
       setSummaries(perClassResults);
+      setCached(CacheKeys.allClassRecap(), perClassResults);
       if (showFeedback) {
-        showToast(`✅ Data rekap ${perClassResults.length} kelas diperbarui.`, 'success');
+        showToast(`Data rekap ${perClassResults.length} kelas diperbarui.`, 'success');
       }
     } catch (err: any) {
       if (showFeedback) {

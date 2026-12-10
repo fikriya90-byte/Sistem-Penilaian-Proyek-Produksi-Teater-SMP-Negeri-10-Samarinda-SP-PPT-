@@ -281,19 +281,33 @@ export const BookingModule: React.FC = () => {
     const unsub = onSnapshot(collection(db, 'equipment'), snap => {
       if (isCancelled) return;
       setEquipment(snap.docs.map(d => ({ ...d.data(), id: d.id } as Equipment)));
-    });
+    }, err => console.warn('[BookingModule equipment] error:', err));
     return () => { isCancelled = true; unsub(); };
   }, []);
 
   useEffect(() => {
-    const qBk = query(collection(db, 'bookings'));
-    const unsubBk = onSnapshot(qBk, snap => {
-      const items = snap.docs.map(d => ({ ...d.data(), id: d.id } as Booking));
-      items.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-      setBookings(items);
-    });
-    return () => unsubBk();
-  }, []);
+    if (!user) return;
+    const isStaffVerifier = isVerifier || isGuruPengampu || isAdminRole;
+    if (!isStaffVerifier && activeClass) {
+      const qBk = query(collection(db, 'bookings'), where('classId', '==', activeClass.id));
+      const unsubBk = onSnapshot(qBk, snap => {
+        const items = snap.docs.map(d => ({ ...d.data(), id: d.id } as Booking));
+        items.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+        setBookings(items);
+      }, err => console.warn('[BookingModule bookings] error:', err));
+      return () => unsubBk();
+    }
+
+    if (isStaffVerifier) {
+      const qBk = query(collection(db, 'bookings'));
+      const unsubBk = onSnapshot(qBk, snap => {
+        const items = snap.docs.map(d => ({ ...d.data(), id: d.id } as Booking));
+        items.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+        setBookings(items);
+      }, err => console.warn('[BookingModule bookings teacher] error:', err));
+      return () => unsubBk();
+    }
+  }, [user, activeClass, isVerifier, isGuruPengampu, isAdminRole]);
 
   const isLate = (b: Booking): boolean => {
     if (b.status !== 'CHECKED_OUT' && b.status !== 'OVERDUE') return false;

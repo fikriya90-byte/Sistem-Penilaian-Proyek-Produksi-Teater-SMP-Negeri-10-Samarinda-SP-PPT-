@@ -3,6 +3,7 @@ import { initializeApp, getApps, FirebaseApp } from 'firebase/app';
 import { getAuth, Auth } from 'firebase/auth';
 import {
   initializeFirestore,
+  getFirestore,
   persistentLocalCache,
   persistentMultipleTabManager,
   Firestore,
@@ -26,37 +27,31 @@ export const auth: Auth = getAuth(app);
 // ============================================================
 // 3. FIRESTORE DENGAN PERSISTENT CACHE
 // ============================================================
-// ⚡ INI KUNCI PENGHEMATAN KUOTA:
+// Kunci penghematan kuota & dukungan semi-offline:
 // - Data disimpan di IndexedDB (offline-first)
-// - Query sama dalam sesi → 0 read (dari cache)
+// - Query sama dalam sesi -> hemat read (dari cache lokal)
 // - Multi-tab sync aman
 // - Batas cache 40MB
-// ============================================================
 let firestoreDb: Firestore;
 
 try {
   firestoreDb = initializeFirestore(app, {
     localCache: persistentLocalCache({
       tabManager: persistentMultipleTabManager(),
-      cacheSizeBytes: 40 * 1024 * 1024, // 40 MB
+      cacheSizeBytes: 40 * 1024 * 1024,
     }),
-    // Abaikan undefined, hemat bandwidth
     ignoreUndefinedProperties: true,
   });
 } catch (err) {
-  // Fallback jika IndexedDB diblokir (mode incognito, dll)
-  // Tetap pakai memory cache bawaan
+  // Fallback aman untuk ESM (tanpa require CommonJS) jika IndexedDB diblokir
   console.warn('[Firebase] Persistent cache unavailable, using memory cache:', err);
-  // Jika initializeFirestore sudah pernah dipanggil, pakai instance lama
-  // eslint-disable-next-line @typescript-eslint/no-var-requires
-  const { getFirestore } = require('firebase/firestore');
   firestoreDb = getFirestore(app);
 }
 
 export const db: Firestore = firestoreDb;
 
 // ============================================================
-// 4. ERROR HANDLER (dipertahankan sesuai kontrak modul lain)
+// 4. ERROR HANDLER
 // ============================================================
 export enum OperationType {
   CREATE = 'create',
@@ -111,10 +106,7 @@ export function handleFirestoreError(
 }
 
 // ============================================================
-// 5. UTILITAS TAMBAHAN — WAJIB BACA DARI SERVER
-// ============================================================
-// Untuk data kritis (mis. status pembayaran terkini), terkadang
-// Anda butuh memastikan data FRESH dari server, bukan cache.
+// 5. UTILITAS TAMBAHAN — CEK KONEKSI & BACA SERVER
 // ============================================================
 export async function getDocForceServer<T = any>(path: string): Promise<T | null> {
   try {
@@ -126,18 +118,26 @@ export async function getDocForceServer<T = any>(path: string): Promise<T | null
   }
 }
 
-// ============================================================
-// 6. LOG STATUS CACHE SAAT START
-// ============================================================
+export async function testFirestoreConnection(): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return false;
+  if (!auth.currentUser) return false;
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+    return true;
+  } catch (err: any) {
+    const msg = String(err?.message || '').toLowerCase();
+    if (msg.includes('client is offline')) {
+      console.warn('[Firebase] Koneksi server Firestore sedang offline, memakai cache lokal.');
+      return false;
+    }
+    return false;
+  }
+}
+
 if (typeof window !== 'undefined') {
-  // Log hanya sekali saat boot
   const logFlag = '__spppt_firebase_boot_logged';
   if (!(window as any)[logFlag]) {
     (window as any)[logFlag] = true;
-    console.log(
-      '%c[Firebase]%c Persistent cache: AKTIF (40MB) — hemat kuota read',
-      'background:#10b981;color:white;padding:2px 6px;border-radius:4px;font-weight:bold',
-      'color:#10b981;font-weight:bold'
-    );
+    console.log('[Firebase] Persistent cache aktif (40MB) — mode semi-offline & hemat kuota.');
   }
 }

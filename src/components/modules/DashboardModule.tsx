@@ -161,13 +161,13 @@ const StatCard: React.FC<{
     indigo: 'bg-indigo-500/10 text-indigo-600 dark:text-indigo-400',
   }[color];
   return (
-    <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-sm flex items-center gap-3">
+    <div className="p-4 rounded-2xl bg-white/85 dark:bg-slate-900/85 backdrop-blur-md border border-slate-200/80 dark:border-slate-700/80 shadow-sm flex items-center gap-3">
       <div className={`w-11 h-11 rounded-xl flex items-center justify-center shrink-0 ${c}`}>
         <Icon className="w-5 h-5" />
       </div>
       <div className="min-w-0">
         <p className="text-[11px] text-slate-500 dark:text-slate-400 font-semibold truncate">{label}</p>
-        <p className="text-lg font-black text-slate-900 dark:text-white truncate">{value}</p>
+        <p className="text-lg font-black text-slate-900 dark:text-white truncate tabular-nums">{value}</p>
         {sub && <p className="text-[10px] text-slate-400 dark:text-slate-500 truncate">{sub}</p>}
       </div>
     </div>
@@ -190,11 +190,11 @@ const QuickAction: React.FC<{
 }> = ({ icon: Icon, label, sub, onClick }) => (
   <button
     onClick={onClick}
-    className="p-3.5 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-amber-400 hover:bg-amber-50/50 dark:hover:bg-amber-500/10 transition text-left group"
+    className="p-3.5 rounded-2xl border border-slate-200/80 dark:border-slate-700/80 bg-white/75 dark:bg-slate-800/75 hover:border-amber-400 hover:bg-amber-50/70 dark:hover:bg-amber-500/10 transition text-left group"
   >
-    <Icon className="w-5 h-5 text-amber-500 dark:text-amber-400 mb-2 group-hover:scale-110 transition" />
+    <Icon className="w-5 h-5 text-amber-500 dark:text-amber-400 mb-2 group-hover:scale-105 transition" />
     <p className="text-xs font-bold text-slate-800 dark:text-slate-200">{label}</p>
-    <p className="text-[10px] text-slate-400 dark:text-slate-500 mt-0.5">{sub}</p>
+    <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">{sub}</p>
   </button>
 );
 
@@ -211,8 +211,8 @@ const QuickActionsPanel: React.FC<{
   }[accentColor];
 
   return (
-    <div className="p-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-sm">
-      <div className={`flex items-center gap-2 mb-3 pb-3 border-b border-slate-100 dark:border-slate-800`}>
+    <div className="p-5 rounded-3xl bg-white/85 dark:bg-slate-900/85 backdrop-blur-md border border-slate-200/80 dark:border-slate-700/80 shadow-sm">
+      <div className={`flex items-center gap-2 mb-3 pb-3 border-b border-slate-200/70 dark:border-slate-800`}>
         <span className={`p-1.5 rounded-lg bg-gradient-to-br ${accent} text-white`}>
           <Sparkles className="w-3.5 h-3.5" />
         </span>
@@ -231,16 +231,16 @@ const QuickActionsPanel: React.FC<{
 const UniversalHeader: React.FC = () => {
   const { user, activeClass } = useAuth();
   return (
-    <div className="relative overflow-hidden rounded-3xl bg-gradient-to-r from-slate-900 via-slate-800 to-amber-950 text-white p-6 sm:p-8 shadow-xl border border-amber-500/20 mb-5">
+    <div className="relative overflow-hidden rounded-3xl bg-gradient-to-r from-slate-900/95 via-slate-800/95 to-amber-950/95 backdrop-blur-md text-white p-6 sm:p-8 shadow-xl border border-amber-500/25 mb-5">
       <div className="relative z-10">
         <div className="flex items-center gap-2 mb-2 flex-wrap">
-          <span className="px-3 py-1 rounded-full text-xs font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30 flex items-center gap-1.5">
+          <span className="px-3 py-1 rounded-lg text-xs font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30 flex items-center gap-1.5">
             <Sparkles className="w-3.5 h-3.5 text-amber-400" />
             {activeClass?.name || 'Belum Ada Kelas'} - Proyek Seni Teater
           </span>
-          <span className="text-xs text-slate-400 font-medium">Tahun Ajaran 2025/2026</span>
+          <span className="text-xs text-slate-300 font-medium tabular-nums">Tahun Ajaran 2025/2026</span>
         </div>
-        <h1 className="text-2xl sm:text-3xl font-black tracking-tight text-white">
+        <h1 className="text-2xl sm:text-3xl font-black tracking-tight text-white font-display">
           Selamat datang, {user?.displayName || 'Sahabat Teater'}
         </h1>
         <p className="text-xs sm:text-sm text-slate-300 mt-1.5 max-w-2xl leading-relaxed">
@@ -417,11 +417,11 @@ const PimprodDashboard: React.FC<DashboardModuleProps> = ({ onNavigate }) => {
       />
 
       {criticalTasks.length > 0 && (
-        <div className="p-4 rounded-2xl bg-rose-50 dark:bg-rose-500/10 border-2 border-rose-300 dark:border-rose-500/40">
+        <div className="p-4 rounded-2xl bg-rose-50/90 dark:bg-rose-500/10 border border-rose-300 dark:border-rose-500/40 backdrop-blur-sm">
           <div className="flex items-center gap-2 mb-2">
-            <AlertTriangle className="w-5 h-5 text-rose-600 dark:text-rose-400 animate-pulse" />
+            <AlertTriangle className="w-5 h-5 text-rose-600 dark:text-rose-400" />
             <h3 className="text-sm font-extrabold text-rose-900 dark:text-rose-200">
-              🚨 ALERT KRITIS ★ - {criticalTasks.length} Tugas Kritis Belum Selesai
+              ALERT KRITIS ★ — {criticalTasks.length} Tugas Kritis Belum Selesai
             </h3>
           </div>
           <div className="space-y-1.5 max-h-40 overflow-y-auto">
@@ -783,11 +783,11 @@ const KoordinatorDashboard: React.FC<DashboardModuleProps & { division: string }
       </div>
 
       {criticalDivTasks.length > 0 && (
-        <div className="p-4 rounded-2xl bg-rose-50 dark:bg-rose-500/10 border-2 border-rose-300 dark:border-rose-500/40">
+        <div className="p-4 rounded-2xl bg-rose-50/90 dark:bg-rose-500/10 border border-rose-300 dark:border-rose-500/40 backdrop-blur-sm">
           <div className="flex items-center gap-2 mb-2">
-            <AlertTriangle className="w-5 h-5 text-rose-600 animate-pulse" />
+            <AlertTriangle className="w-5 h-5 text-rose-600" />
             <h3 className="text-sm font-extrabold text-rose-900 dark:text-rose-200">
-              🚨 {criticalDivTasks.length} Tugas Kritis ★ Divisi {division}
+              {criticalDivTasks.length} Tugas Kritis ★ Divisi {division}
             </h3>
           </div>
           <div className="space-y-1">

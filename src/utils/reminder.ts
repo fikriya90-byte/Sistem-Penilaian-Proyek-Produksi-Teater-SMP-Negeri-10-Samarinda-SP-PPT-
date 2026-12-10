@@ -1,9 +1,11 @@
 // src/utils/reminder.ts
-import { collection, doc, getDocs, query, setDoc, where, writeBatch, onSnapshot } from 'firebase/firestore';
-import { db } from '../core/firebase';
+import { collection, doc, getDocs, query, where, writeBatch } from 'firebase/firestore';
+import { auth, db } from '../core/firebase';
 import { fetchUsersByClass } from '../services/firestoreService';
+import { CacheKeys, getCached, isBrowserOnline, setCached } from '../core/offlineCache';
 
 const RETURN_TOLERANCE_MINUTES = 10;
+const REMINDER_COOLDOWN_MS = 2 * 60 * 60 * 1000; // maksimal 1x per 2 jam per user & kelas
 
 // ==========================================
 // 1. REMINDER DEADLINE
@@ -415,14 +417,28 @@ export async function checkOverdueBookings(classId: string) {
 }
 
 // ==========================================
-// TRIGGER SEMUA REMINDER
+// TRIGGER SEMUA REMINDER (HEMAT KUOTA)
 // ==========================================
-export async function runAllReminders(classId: string) {
-  await Promise.allSettled([
+export async function runAllReminders(classId: string, isStaff = false) {
+  if (!classId || !auth.currentUser || !isBrowserOnline()) return;
+
+  const cdKey = CacheKeys.reminderCooldown(auth.currentUser.uid, classId);
+  const last = getCached<number>(cdKey, REMINDER_COOLDOWN_MS, false);
+  if (last.data && !last.isStale) {
+    return;
+  }
+
+  setCached(cdKey, Date.now());
+
+  const tasks: Promise<any>[] = [
     checkDeadlineReminders(classId),
     checkScheduleReminders(classId),
     checkKasReminders(classId),
-    checkBookingReminders(classId),
-    checkOverdueBookings(classId),
-  ]);
+  ];
+
+  if (isStaff) {
+    tasks.push(checkBookingReminders(classId), checkOverdueBookings(classId));
+  }
+
+  await Promise.allSettled(tasks);
 }

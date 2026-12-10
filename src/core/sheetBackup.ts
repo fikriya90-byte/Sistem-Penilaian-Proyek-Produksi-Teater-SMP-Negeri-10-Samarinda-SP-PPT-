@@ -14,6 +14,15 @@ import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { auth, db } from './firebase';
 import { ASSESSMENT_MATRIX, normalizeUserRole } from './constants';
 import { qSetDoc } from './firestoreQueue';
+import {
+  CacheKeys,
+  enqueueOfflineWrite,
+  getCached,
+  isBrowserOnline,
+  registerOutboxProcessor,
+  saveOfflineClassSnapshot,
+  setCached,
+} from './offlineCache';
 
 type Row = Record<string, any>;
 
@@ -21,7 +30,9 @@ const ENV_SHEET_URL: string = String(import.meta.env.VITE_SHEET_BACKUP_URL || ''
 const LS_SHEET_URL_KEY = 'spppt-sheet-backup-url';
 const SHEET_URL_EVENT = 'spppt-sheet-url-changed';
 const FIRESTORE_TIMEOUT_MS = 8000;
-const POLL_MS = 15000;
+const POLL_MS = 60000;
+const SHEET_CACHE_TTL_MS = 5 * 60 * 1000;
+const pendingDiagRequests = new Map<string, Promise<SheetDiagnosticsResult>>();
 
 export type SheetAssessorCategory = 'GURU' | 'ATASAN' | 'REKAN' | 'BAWAHAN';
 
@@ -577,46 +588,342 @@ export function mergeAssessments(fromFirestore: Row[], fromSheet: Row[]): Row[] 
 // TULIS & BACA GOOGLE APPS SCRIPT (SHEET)
 // =====================================================
 
-async function postToSheet(record: Row): Promise<void> {
+async function sendSheetAction(action: string, payload: Record<string, any>): Promise<any> {
   const sheetUrl = getSheetBackupUrl();
-  if (!sheetUrl) throw new Error('URL Apps Script (VITE_SHEET_BACKUP_URL) belum diisi');
+  if (!sheetUrl) throw new Error('URL Apps Script belum diisi');
   const idToken = await getIdToken();
-  const normalized = normalizeAssessmentRow(record) ?? record;
   const { json } = await requestAppsScript(sheetUrl, {
     method: 'POST',
-    body: JSON.stringify({ action: 'save', idToken, record: normalized }),
+    body: JSON.stringify({ action, idToken, ...payload }),
   });
   if (!json.ok && json.status !== 'ok' && json.status !== 'success') {
-    throw new Error('Sheet backup: ' + (json.error || json.message || 'Gagal menyimpan ke Sheet'));
+    throw new Error(json.error || json.message || `Apps Script gagal menjalankan ${action}`);
   }
+  return json;
 }
+
+async function postToSheet(record: Row): Promise<void> {
+  const normalized = normalizeAssessmentRow(record) ?? record;
+  await sendSheetAction('save', { record: normalized });
+}
+
+function isQueueableOfflineOrNetworkError(err: any): boolean {
+  if (!isBrowserOnline()) return true;
+  const msg = String(err?.message || err || '').toLowerCase();
+  return (
+    msg.includes('failed to fetch') ||
+    msg.includes('network') ||
+    msg.includes('timeout') ||
+    msg.includes('koneksi') ||
+    msg.includes('cors')
+  );
+}
+
+// Daftarkan processor outbox agar tulisan Sheet/ekstra otomatis terkirim ulang saat kembali online
+registerOutboxProcessor(async (item) => {
+  if (!getSheetBackupUrl()) {
+    throw new Error('URL Apps Script belum diisi');
+  }
+  if (item.type === 'sheet_assessment') {
+    await postToSheet(item.payload);
+  } else if (item.type === 'sheet_extra') {
+    await sendSheetAction('backupExtra', item.payload);
+  } else if (item.type === 'sheet_batch_backup') {
+    await sendSheetAction('backupBatch', item.payload);
+  }
+});
 
 /**
  * Coba tulis ke Firestore. Jika kuota habis atau tidak ada koneksi (sampai
- * batas waktu), tulis ke Sheet. Kesalahan izin tetap dilempar apa adanya.
+ * batas waktu), tulis ke Sheet — atau antrekan ke Outbox offline jika sedang offline.
  */
 export async function saveAssessmentWithBackup(
   record: Row,
   firestoreWrite: () => Promise<unknown>
-): Promise<'firestore' | 'sheet'> {
+): Promise<'firestore' | 'sheet' | 'outbox'> {
   try {
     await withTimeout(firestoreWrite(), FIRESTORE_TIMEOUT_MS);
     return 'firestore';
   } catch (err) {
     if (!isBackupWorthy(err)) throw err;
-    await postToSheet(record);
-    return 'sheet';
+    try {
+      await postToSheet(record);
+      return 'sheet';
+    } catch (sheetErr) {
+      if (isQueueableOfflineOrNetworkError(sheetErr)) {
+        const norm = normalizeAssessmentRow(record) ?? record;
+        enqueueOfflineWrite({
+          type: 'sheet_assessment',
+          label: `Nilai ${norm.studentName || norm.studentId} (${norm.stage})`,
+          payload: norm,
+          dedupeKey: `assess_${norm.assessorId}_${norm.studentId}_${norm.stage}`,
+        });
+        return 'outbox';
+      }
+      throw sheetErr;
+    }
   }
 }
 
-/** Kirim salinan baris ke Google Sheet bila URL Apps Script terpasang (best-effort, tidak melempar error). */
+/** Kirim salinan baris ke Google Sheet bila URL Apps Script terpasang (best-effort + outbox bila offline). */
 export async function backupRecordToSheetBestEffort(record: Row): Promise<boolean> {
   if (!getSheetBackupUrl()) return false;
+  if (!isBrowserOnline()) {
+    const norm = normalizeAssessmentRow(record) ?? record;
+    enqueueOfflineWrite({
+      type: 'sheet_assessment',
+      label: `Nilai ${norm.studentName || norm.studentId} (${norm.stage})`,
+      payload: norm,
+      dedupeKey: `assess_${norm.assessorId}_${norm.studentId}_${norm.stage}`,
+    });
+    return false;
+  }
   try {
     await postToSheet(record);
     return true;
-  } catch {
+  } catch (err) {
+    if (isQueueableOfflineOrNetworkError(err)) {
+      const norm = normalizeAssessmentRow(record) ?? record;
+      enqueueOfflineWrite({
+        type: 'sheet_assessment',
+        label: `Nilai ${norm.studentName || norm.studentId} (${norm.stage})`,
+        payload: norm,
+        dedupeKey: `assess_${norm.assessorId}_${norm.studentId}_${norm.stage}`,
+      });
+    }
     return false;
+  }
+}
+
+// =====================================================
+// SINKRONISASI EKSTRA & BACKUP LENGKAP KE APPS SCRIPT
+// =====================================================
+
+export interface ExtraSyncModuleOption {
+  id: string;
+  label: string;
+  collections: string[];
+  description: string;
+}
+
+export const EXTRA_SYNC_MODULES: ExtraSyncModuleOption[] = [
+  { id: 'assessments', label: 'Nilai 360 & Pertunjukan', collections: ['assessments'], description: 'Seluruh rekaman penilaian siswa & kelompok' },
+  { id: 'users', label: 'Data Siswa & Peran', collections: ['users'], description: 'Daftar siswa, peran kerabat kerja, divisi, kontak' },
+  { id: 'configs', label: 'Tahapan & Bobot Nilai', collections: ['classes', 'stageManager', 'assessorWeights'], description: 'Konfigurasi tahap produksi & bobot akumulasi' },
+  { id: 'attendance', label: 'Presensi & Kehadiran', collections: ['attendanceSessions', 'attendanceRecords'], description: 'Sesi absensi & catatan hadir/izin/sakit/alpa' },
+  { id: 'deadlines', label: 'Tugas, Deadline & Progres', collections: ['deadlines', 'deadlineSubmissions', 'tasks'], description: 'Daftar tugas dan pengumpulan siswa' },
+  { id: 'schedules', label: 'Jadwal & Timeline', collections: ['schedules', 'timelineWeeks', 'divisionSchedules'], description: 'Agenda latihan, gladi, rapat, dan timeline' },
+  { id: 'finance', label: 'Kas & RAB Produksi', collections: ['kasSettings', 'kasPeriods', 'kasPayments', 'cashEntries', 'rabItems', 'rabDocuments'], description: 'Catatan kas kelas & rencana anggaran' },
+  { id: 'production', label: 'Notulensi, Info & Studio', collections: ['notulensi', 'information', 'broadcasts', 'properties', 'musicCues', 'faceCharts', 'costumes'], description: 'Arsip rapat, pengumuman, dan data divisi' },
+];
+
+export async function syncExtraDatasetToSheet(
+  classId: string,
+  className: string,
+  moduleKey: string,
+  records: Record<string, any>
+): Promise<{ status: 'synced' | 'queued'; error?: string }> {
+  const payload = {
+    classId,
+    className,
+    module: moduleKey,
+    syncedAt: new Date().toISOString(),
+    records,
+  };
+
+  if (!getSheetBackupUrl() || !isBrowserOnline()) {
+    enqueueOfflineWrite({
+      type: 'sheet_extra',
+      label: `Backup ${moduleKey} (${className || classId})`,
+      payload,
+      dedupeKey: `extra_${classId}_${moduleKey}`,
+    });
+    return { status: 'queued' };
+  }
+
+  try {
+    await sendSheetAction('backupExtra', payload);
+    return { status: 'synced' };
+  } catch (err: any) {
+    if (isQueueableOfflineOrNetworkError(err)) {
+      enqueueOfflineWrite({
+        type: 'sheet_extra',
+        label: `Backup ${moduleKey} (${className || classId})`,
+        payload,
+        dedupeKey: `extra_${classId}_${moduleKey}`,
+      });
+      return { status: 'queued', error: err?.message };
+    }
+    throw err;
+  }
+}
+
+export async function syncFullClassBackupToSheet(
+  backup: {
+    classId: string;
+    className: string;
+    createdAt: string;
+    collections: Record<string, any[]>;
+    configs?: Record<string, any>;
+    stats?: Record<string, number>;
+  },
+  selectedGroupIds?: string[]
+): Promise<{
+  status: 'synced' | 'queued' | 'local-only';
+  syncedGroups: string[];
+  queuedGroups: string[];
+  message: string;
+}> {
+  // Selalu simpan snapshot offline di perangkat terlebih dahulu agar aman dari kuota habis
+  saveOfflineClassSnapshot(backup.classId, backup);
+
+  const activeGroups = selectedGroupIds && selectedGroupIds.length > 0
+    ? EXTRA_SYNC_MODULES.filter((m) => selectedGroupIds.includes(m.id))
+    : EXTRA_SYNC_MODULES;
+
+  const groupedPayload: Record<string, Record<string, any>> = {};
+  activeGroups.forEach((grp) => {
+    const data: Record<string, any> = {};
+    grp.collections.forEach((col) => {
+      if (col === 'stageManager' || col === 'assessorWeights') {
+        if (backup.configs?.[col]) data[col] = backup.configs[col];
+      } else if (backup.collections[col]) {
+        data[col] = backup.collections[col];
+      }
+    });
+    groupedPayload[grp.id] = data;
+  });
+
+  if (!getSheetBackupUrl()) {
+    return {
+      status: 'local-only',
+      syncedGroups: [],
+      queuedGroups: [],
+      message: 'Snapshot tersimpan di penyimpanan offline perangkat (URL Apps Script belum diisi).',
+    };
+  }
+
+  if (!isBrowserOnline()) {
+    enqueueOfflineWrite({
+      type: 'sheet_batch_backup',
+      label: `Backup Lengkap ${backup.className || backup.classId}`,
+      payload: {
+        classId: backup.classId,
+        className: backup.className,
+        createdAt: backup.createdAt,
+        groups: groupedPayload,
+      },
+      dedupeKey: `batch_${backup.classId}`,
+    });
+    return {
+      status: 'queued',
+      syncedGroups: [],
+      queuedGroups: activeGroups.map((g) => g.id),
+      message: 'Sedang offline — backup penuh disimpan di antrean & akan otomatis dikirim saat online.',
+    };
+  }
+
+  // Coba kirim 1x batch dulu (lebih cepat & hemat request)
+  try {
+    await sendSheetAction('backupBatch', {
+      classId: backup.classId,
+      className: backup.className,
+      createdAt: backup.createdAt,
+      groups: groupedPayload,
+    });
+    return {
+      status: 'synced',
+      syncedGroups: activeGroups.map((g) => g.id),
+      queuedGroups: [],
+      message: `Seluruh ${activeGroups.length} paket data berhasil disinkronkan ke Google Sheet.`,
+    };
+  } catch (batchErr: any) {
+    // Fallback per modul (mis. bila Apps Script hanya mendukung action save/backupExtra atau ukuran batch besar)
+    const syncedGroups: string[] = [];
+    const queuedGroups: string[] = [];
+
+    for (const grp of activeGroups) {
+      if (grp.id === 'assessments') {
+        const assessRows = backup.collections.assessments || [];
+        let assessOk = 0;
+        for (const row of assessRows.slice(0, 120)) {
+          const ok = await backupRecordToSheetBestEffort(row);
+          if (ok) assessOk++;
+        }
+        if (assessOk > 0 || assessRows.length === 0) syncedGroups.push(grp.id);
+        else queuedGroups.push(grp.id);
+        continue;
+      }
+
+      try {
+        const res = await syncExtraDatasetToSheet(
+          backup.classId,
+          backup.className,
+          grp.id,
+          groupedPayload[grp.id]
+        );
+        if (res.status === 'synced') syncedGroups.push(grp.id);
+        else queuedGroups.push(grp.id);
+      } catch {
+        queuedGroups.push(grp.id);
+      }
+    }
+
+    if (syncedGroups.length > 0) {
+      return {
+        status: queuedGroups.length > 0 ? 'queued' : 'synced',
+        syncedGroups,
+        queuedGroups,
+        message: `${syncedGroups.length} modul tersinkron ke Google Sheet${queuedGroups.length > 0 ? `, ${queuedGroups.length} masuk antrean offline` : ''}.`,
+      };
+    }
+
+    // Jika Apps Script belum mendukung action backupBatch/backupExtra, tetap beri pesan jelas + aman offline
+    enqueueOfflineWrite({
+      type: 'sheet_batch_backup',
+      label: `Backup Lengkap ${backup.className || backup.classId}`,
+      payload: {
+        classId: backup.classId,
+        className: backup.className,
+        createdAt: backup.createdAt,
+        groups: groupedPayload,
+      },
+      dedupeKey: `batch_${backup.classId}`,
+    });
+
+    return {
+      status: 'queued',
+      syncedGroups: [],
+      queuedGroups: activeGroups.map((g) => g.id),
+      message: `Backup tersimpan offline & masuk antrean (${batchErr?.message || 'Periksa dukungan action backupBatch di Code.gs'}).`,
+    };
+  }
+}
+
+export async function fetchExtraDatasetFromSheet(
+  classId: string,
+  moduleKey: string
+): Promise<Record<string, any> | null> {
+  const sheetUrl = getSheetBackupUrl();
+  const cacheKey = `sheet-extra:${classId}:${moduleKey}`;
+  const cached = getCached<Record<string, any>>(cacheKey, SHEET_CACHE_TTL_MS, true);
+
+  if (!sheetUrl || !isBrowserOnline()) {
+    return cached.data;
+  }
+
+  try {
+    const idToken = await getIdToken();
+    const separator = sheetUrl.includes('?') ? '&' : '?';
+    const url = `${sheetUrl}${separator}action=getExtra&classId=${encodeURIComponent(classId)}&module=${encodeURIComponent(moduleKey)}&idToken=${encodeURIComponent(idToken)}`;
+    const { json } = await requestAppsScript(url, { method: 'GET' });
+    if (json && (json.ok || json.status === 'ok') && json.records) {
+      setCached(cacheKey, json.records);
+      return json.records;
+    }
+    return cached.data;
+  } catch {
+    return cached.data;
   }
 }
 
@@ -644,108 +951,147 @@ export async function fetchSheetAssessmentsWithDiagnostics(
     };
   }
 
-  let via: 'direct' | 'proxy' | 'none' = 'none';
-  let httpStatus: number | null = null;
-
-  try {
-    const idToken = await getIdToken();
-    const separator = sheetUrl.includes('?') ? '&' : '?';
-    const queryUrl = classId
-      ? `${sheetUrl}${separator}classId=${encodeURIComponent(classId)}&idToken=${encodeURIComponent(idToken)}`
-      : `${sheetUrl}${separator}idToken=${encodeURIComponent(idToken)}`;
-
-    const response = await requestAppsScript(queryUrl, { method: 'GET' });
-    via = response.via;
-    httpStatus = response.httpStatus;
-    const json = response.json;
-
-    const rawResponseKeys =
-      json && typeof json === 'object' && !Array.isArray(json)
-        ? Object.keys(json)
-        : Array.isArray(json)
-          ? ['[Array]']
-          : [];
-
-    if (json && typeof json === 'object' && !Array.isArray(json)) {
-      const hasArrayPayload =
-        Array.isArray(json.rows) ||
-        Array.isArray(json.values) ||
-        Array.isArray(json.data) ||
-        Array.isArray(json.assessments) ||
-        Array.isArray(json.records) ||
-        (json.data && typeof json.data === 'object' && (Array.isArray(json.data.rows) || Array.isArray(json.data.values)));
-
-      const isOk =
-        json.ok === true ||
-        json.status === 'ok' ||
-        json.status === 'success' ||
-        hasArrayPayload;
-
-      if (!isOk) {
-        throw new Error(json.error || json.message || 'Apps Script mengembalikan status gagal');
-      }
-    }
-
-    const rawRows = extractRowsFromPayload(json);
-    const sampleRaw = rawRows[0] ?? null;
-    const rawKeys = sampleRaw && typeof sampleRaw === 'object' ? Object.keys(sampleRaw) : [];
-
-    const allNormalized = rawRows
-      .map(r => normalizeAssessmentRow({ ...r, classId: r.classId ?? r.class_id ?? classId }))
-      .filter((r): r is Row => r !== null);
-
-    const targetClassLower = classId.trim().toLowerCase();
-    const unmatchedSet = new Set<string>();
-
-    const matchedRows = targetClassLower
-      ? allNormalized.filter(r => {
-          const rowCid = String(r.classId || '').trim();
-          if (!rowCid) return true;
-          if (rowCid.toLowerCase() === targetClassLower) return true;
-          unmatchedSet.add(rowCid);
-          return false;
-        })
-      : allNormalized;
-
+  const cacheKey = CacheKeys.sheetRows(classId);
+  if (!urlOverride && !isBrowserOnline()) {
+    const cached = getCached<Row[]>(cacheKey, SHEET_CACHE_TTL_MS, true);
     return {
       url: sheetUrl,
-      via,
-      httpStatus,
-      rawCount: rawRows.length,
-      normalizedCount: allNormalized.length,
-      matchedCount: matchedRows.length,
-      unmatchedClassIds: Array.from(unmatchedSet),
-      rawKeys,
-      rawResponseKeys,
-      sampleRaw,
-      sampleNormalized: matchedRows[0] ?? allNormalized[0] ?? null,
-      rows: matchedRows,
-      error: null,
-    };
-  } catch (err: any) {
-    return {
-      url: sheetUrl,
-      via,
-      httpStatus,
-      rawCount: 0,
-      normalizedCount: 0,
-      matchedCount: 0,
+      via: 'none',
+      httpStatus: null,
+      rawCount: cached.data?.length || 0,
+      normalizedCount: cached.data?.length || 0,
+      matchedCount: cached.data?.length || 0,
       unmatchedClassIds: [],
       rawKeys: [],
       rawResponseKeys: [],
       sampleRaw: null,
-      sampleNormalized: null,
-      rows: [],
-      error: err?.message || 'Gagal membaca data dari Apps Script',
+      sampleNormalized: cached.data?.[0] ?? null,
+      rows: cached.data || [],
+      error: cached.data ? null : 'Perangkat sedang offline & belum ada cache Google Sheet.',
     };
   }
+
+  const reqKey = `${sheetUrl}|${classId}`;
+  const existingReq = pendingDiagRequests.get(reqKey);
+  if (existingReq) return existingReq;
+
+  const exec = (async (): Promise<SheetDiagnosticsResult> => {
+    let via: 'direct' | 'proxy' | 'none' = 'none';
+    let httpStatus: number | null = null;
+
+    try {
+      const idToken = await getIdToken();
+      const separator = sheetUrl.includes('?') ? '&' : '?';
+      const queryUrl = classId
+        ? `${sheetUrl}${separator}classId=${encodeURIComponent(classId)}&idToken=${encodeURIComponent(idToken)}`
+        : `${sheetUrl}${separator}idToken=${encodeURIComponent(idToken)}`;
+
+      const response = await requestAppsScript(queryUrl, { method: 'GET' });
+      via = response.via;
+      httpStatus = response.httpStatus;
+      const json = response.json;
+
+      const rawResponseKeys =
+        json && typeof json === 'object' && !Array.isArray(json)
+          ? Object.keys(json)
+          : Array.isArray(json)
+            ? ['[Array]']
+            : [];
+
+      if (json && typeof json === 'object' && !Array.isArray(json)) {
+        const hasArrayPayload =
+          Array.isArray(json.rows) ||
+          Array.isArray(json.values) ||
+          Array.isArray(json.data) ||
+          Array.isArray(json.assessments) ||
+          Array.isArray(json.records) ||
+          (json.data && typeof json.data === 'object' && (Array.isArray(json.data.rows) || Array.isArray(json.data.values)));
+
+        const isOk =
+          json.ok === true ||
+          json.status === 'ok' ||
+          json.status === 'success' ||
+          hasArrayPayload;
+
+        if (!isOk) {
+          throw new Error(json.error || json.message || 'Apps Script mengembalikan status gagal');
+        }
+      }
+
+      const rawRows = extractRowsFromPayload(json);
+      const sampleRaw = rawRows[0] ?? null;
+      const rawKeys = sampleRaw && typeof sampleRaw === 'object' ? Object.keys(sampleRaw) : [];
+
+      const allNormalized = rawRows
+        .map(r => normalizeAssessmentRow({ ...r, classId: r.classId ?? r.class_id ?? classId }))
+        .filter((r): r is Row => r !== null);
+
+      const targetClassLower = classId.trim().toLowerCase();
+      const unmatchedSet = new Set<string>();
+
+      const matchedRows = targetClassLower
+        ? allNormalized.filter(r => {
+            const rowCid = String(r.classId || '').trim();
+            if (!rowCid) return true;
+            if (rowCid.toLowerCase() === targetClassLower) return true;
+            unmatchedSet.add(rowCid);
+            return false;
+          })
+        : allNormalized;
+
+      setCached(cacheKey, matchedRows);
+
+      return {
+        url: sheetUrl,
+        via,
+        httpStatus,
+        rawCount: rawRows.length,
+        normalizedCount: allNormalized.length,
+        matchedCount: matchedRows.length,
+        unmatchedClassIds: Array.from(unmatchedSet),
+        rawKeys,
+        rawResponseKeys,
+        sampleRaw,
+        sampleNormalized: matchedRows[0] ?? allNormalized[0] ?? null,
+        rows: matchedRows,
+        error: null,
+      };
+    } catch (err: any) {
+      const cached = getCached<Row[]>(cacheKey, SHEET_CACHE_TTL_MS, true);
+      return {
+        url: sheetUrl,
+        via,
+        httpStatus,
+        rawCount: cached.data?.length || 0,
+        normalizedCount: cached.data?.length || 0,
+        matchedCount: cached.data?.length || 0,
+        unmatchedClassIds: [],
+        rawKeys: [],
+        rawResponseKeys: [],
+        sampleRaw: null,
+        sampleNormalized: cached.data?.[0] ?? null,
+        rows: cached.data || [],
+        error: err?.message || 'Gagal membaca data dari Apps Script',
+      };
+    } finally {
+      pendingDiagRequests.delete(reqKey);
+    }
+  })();
+
+  pendingDiagRequests.set(reqKey, exec);
+  return exec;
 }
 
-/** Ambil penilaian satu kelas dari Sheet (sudah dinormalisasi). */
+/** Ambil penilaian satu kelas dari Sheet (sudah dinormalisasi + fallback cache lokal). */
 export async function fetchSheetAssessments(classId: string): Promise<Row[]> {
   if (!getSheetBackupUrl()) return [];
+  const cacheKey = CacheKeys.sheetRows(classId);
   const diag = await fetchSheetAssessmentsWithDiagnostics(classId);
   if (diag.error) {
+    const cached = getCached<Row[]>(cacheKey, SHEET_CACHE_TTL_MS, true);
+    if (cached.data && cached.data.length > 0) {
+      return cached.data;
+    }
     throw new Error(diag.error);
   }
   return diag.rows;
@@ -831,7 +1177,7 @@ export async function syncSheetRowsToFirestore(
   return { synced, skipped, failed };
 }
 
-/** Pantau penilaian dari Sheet setiap 15 detik + langsung refresh jika URL Apps Script diubah. */
+/** Pantau penilaian dari Sheet setiap 60 detik (hanya saat tab aktif & online) + langsung emit cache lokal. */
 export function subscribeSheetAssessments(
   classId: string,
   onRows: (rows: Row[]) => void,
@@ -839,11 +1185,18 @@ export function subscribeSheetAssessments(
 ): () => void {
   let stopped = false;
 
-  const tick = async () => {
+  const cached = getCached<Row[]>(CacheKeys.sheetRows(classId), SHEET_CACHE_TTL_MS, true);
+  if (cached.data && cached.data.length > 0) {
+    onRows(cached.data);
+  }
+
+  const tick = async (force = false) => {
     if (!getSheetBackupUrl()) {
       if (!stopped) onRows([]);
       return;
     }
+    if (!isBrowserOnline()) return;
+    if (!force && typeof document !== 'undefined' && document.hidden) return;
     try {
       const rows = await fetchSheetAssessments(classId);
       if (!stopped) onRows(rows);
@@ -852,34 +1205,54 @@ export function subscribeSheetAssessments(
     }
   };
 
-  const onUrlChange = () => { tick(); };
+  const onUrlChange = () => { tick(true); };
+  const onOnline = () => { tick(true); };
   if (typeof window !== 'undefined') {
     window.addEventListener(SHEET_URL_EVENT, onUrlChange);
+    window.addEventListener('online', onOnline);
   }
 
-  tick();
-  const id = setInterval(tick, POLL_MS);
+  tick(true);
+  const id = setInterval(() => tick(false), POLL_MS);
   return () => {
     stopped = true;
     clearInterval(id);
     if (typeof window !== 'undefined') {
       window.removeEventListener(SHEET_URL_EVENT, onUrlChange);
+      window.removeEventListener('online', onOnline);
     }
   };
 }
 
-/** Jadwal tahap satu kelas dari Sheet. Dipakai saat pembacaan Firestore tidak tersedia. */
+/** Jadwal tahap satu kelas dari Sheet (dengan cache lokal semi-offline). */
 export async function fetchSheetConfig(classId: string): Promise<{ stageDeadlines: Record<string, any>; currentStage: string | null }> {
+  const cfgKey = CacheKeys.sheetConfig(classId);
+  const cached = getCached<{ stageDeadlines: Record<string, any>; currentStage: string | null }>(cfgKey, SHEET_CACHE_TTL_MS, true);
+
   const sheetUrl = getSheetBackupUrl();
-  if (!sheetUrl) throw new Error('URL Apps Script (VITE_SHEET_BACKUP_URL) belum diisi');
-  const idToken = await getIdToken();
-  const separator = sheetUrl.includes('?') ? '&' : '?';
-  const url = `${sheetUrl}${separator}action=config&classId=${encodeURIComponent(classId)}&idToken=${encodeURIComponent(idToken)}`;
-  const { json } = await requestAppsScript(url, { method: 'GET' });
-  if (!json.ok && json.status !== 'ok' && json.status !== 'success') {
-    throw new Error(json.error || json.message || 'Gagal membaca config dari Sheet');
+  if (!sheetUrl) {
+    if (cached.data) return cached.data;
+    throw new Error('URL Apps Script (VITE_SHEET_BACKUP_URL) belum diisi');
   }
-  return json.config;
+  if (!isBrowserOnline()) {
+    if (cached.data) return cached.data;
+    throw new Error('Perangkat sedang offline');
+  }
+
+  try {
+    const idToken = await getIdToken();
+    const separator = sheetUrl.includes('?') ? '&' : '?';
+    const url = `${sheetUrl}${separator}action=config&classId=${encodeURIComponent(classId)}&idToken=${encodeURIComponent(idToken)}`;
+    const { json } = await requestAppsScript(url, { method: 'GET' });
+    if (!json.ok && json.status !== 'ok' && json.status !== 'success') {
+      throw new Error(json.error || json.message || 'Gagal membaca config dari Sheet');
+    }
+    setCached(cfgKey, json.config);
+    return json.config;
+  } catch (err) {
+    if (cached.data) return cached.data;
+    throw err;
+  }
 }
 
 /** Cek kode kelas untuk pendaftaran siswa (tanpa login). Mengembalikan kelas atau null. */

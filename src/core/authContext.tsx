@@ -249,7 +249,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [user?.uid]);
 
   const reloadClasses = async () => {
-    const clsList = await fetchClasses();
+    const clsList = await fetchClasses(true);
     setClasses(clsList);
     if (activeClass) {
       const refreshed = clsList.find(c => c.id === activeClass.id);

@@ -527,7 +527,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <div onClick={onClose} className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-40 lg:hidden" />
       )}
       <aside
-        className={`fixed top-0 bottom-0 left-0 z-40 w-64 bg-white dark:bg-slate-900 border-r border-slate-200/80 dark:border-slate-700/80 transform transition-transform duration-200 ease-in-out lg:translate-x-0 lg:static lg:inset-0 ${
+        className={`fixed top-0 bottom-0 left-0 z-40 w-64 bg-white/85 dark:bg-slate-900/88 backdrop-blur-xl border-r border-slate-200/70 dark:border-slate-700/70 transform transition-transform duration-200 ease-in-out lg:translate-x-0 lg:static lg:inset-0 ${
           isOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >

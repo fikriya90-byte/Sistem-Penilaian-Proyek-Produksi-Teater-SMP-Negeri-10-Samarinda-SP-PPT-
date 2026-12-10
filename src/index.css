@@ -7,11 +7,30 @@ html.dark { color-scheme: dark; }
 
 html, body, #root {
   min-height: 100vh;
-  transition: background-color 0.3s ease, color 0.3s ease;
+  font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  transition: background-color 0.25s ease, color 0.25s ease;
+}
+
+.font-display {
+  font-family: 'Cinzel', Georgia, serif;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.glass-surface {
+  background-color: rgba(255, 255, 255, 0.84);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+html.dark .glass-surface {
+  background-color: rgba(15, 23, 42, 0.82);
 }
 
 /* =========================================================
-   BACKGROUND MOTIF TEATER
+   BACKGROUND MOTIF SARUNG SAMARINDA
    ========================================================= */
 body {
   position: relative;
@@ -30,8 +49,8 @@ body::before {
   background: linear-gradient(
     180deg,
     rgba(248, 250, 252, 0.72) 0%,
-    rgba(241, 245, 249, 0.78) 50%,
-    rgba(248, 250, 252, 0.72) 100%
+    rgba(255, 251, 235, 0.68) 50%,
+    rgba(248, 250, 252, 0.75) 100%
   );
   pointer-events: none;
   z-index: 0;
@@ -44,9 +63,9 @@ html.dark body {
 html.dark body::before {
   background: linear-gradient(
     180deg,
-    rgba(10, 15, 30, 0.88) 0%,
-    rgba(15, 23, 42, 0.92) 50%,
-    rgba(10, 15, 30, 0.88) 100%
+    rgba(10, 15, 30, 0.84) 0%,
+    rgba(15, 23, 42, 0.88) 50%,
+    rgba(10, 15, 30, 0.86) 100%
   );
 }
 
@@ -59,13 +78,12 @@ html.dark body::before {
    DARK MODE — SEMANTIC BACKGROUNDS
    ========================================================= */
 html.dark .bg-transparent { background-color: transparent !important; }
-html.dark .bg-slate-50,
 html.dark .bg-slate-950 { background-color: transparent !important; }
 
-html.dark .bg-white { background-color: rgba(15, 23, 42, 0.95) !important; }
-html.dark [class*="bg-white\/"] { background-color: rgba(15, 23, 42, 0.85) !important; }
+html.dark .bg-white { background-color: rgba(15, 23, 42, 0.84) !important; }
+html.dark [class*="bg-white\/"] { background-color: rgba(15, 23, 42, 0.8) !important; }
 
-html.dark .bg-slate-50 { background-color: rgba(15, 23, 42, 0.6) !important; }
+html.dark .bg-slate-50 { background-color: rgba(15, 23, 42, 0.62) !important; }
 html.dark [class*="bg-slate-50\/"] { background-color: rgba(15, 23, 42, 0.5) !important; }
 
 html.dark .bg-slate-100 { background-color: rgba(30, 41, 59, 0.8) !important; }
@@ -75,8 +93,8 @@ html.dark .bg-slate-200 { background-color: rgba(51, 65, 85, 0.8) !important; }
 html.dark [class*="bg-slate-200\/"] { background-color: rgba(51, 65, 85, 0.6) !important; }
 
 html.dark .bg-slate-700 { background-color: rgba(51, 65, 85, 0.95) !important; }
-html.dark .bg-slate-800 { background-color: rgba(30, 41, 59, 0.95) !important; }
-html.dark .bg-slate-900 { background-color: rgba(15, 23, 42, 0.95) !important; }
+html.dark .bg-slate-800 { background-color: rgba(30, 41, 59, 0.92) !important; }
+html.dark .bg-slate-900 { background-color: rgba(15, 23, 42, 0.86) !important; }
 
 /* =========================================================
    DARK MODE — TEXT CONTRAST (COMPREHENSIVE)

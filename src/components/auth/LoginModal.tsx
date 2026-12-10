@@ -210,25 +210,27 @@ export const LoginModal: React.FC = () => {
   return (
     <>
       <div
-        className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 overflow-y-auto bg-slate-950/80 backdrop-blur-md"
+        className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 overflow-y-auto bg-slate-950/75 backdrop-blur-sm"
         style={{
-          backgroundImage: `radial-gradient(circle at center, rgba(30, 41, 59, 0.85), rgba(15, 23, 42, 0.98)), url(${APP_CONFIG.bgMotif})`,
+          backgroundImage: `radial-gradient(circle at center, rgba(15, 23, 42, 0.58), rgba(10, 15, 30, 0.88)), url(${APP_CONFIG.bgMotif})`,
           backgroundSize: 'cover',
           backgroundPosition: 'center',
         }}
       >
-        <div className="w-full max-w-lg bg-white/95 rounded-3xl shadow-2xl border border-slate-100 overflow-hidden my-auto backdrop-blur-xl">
+        <div className="w-full max-w-lg bg-white/92 dark:bg-slate-900/92 rounded-3xl shadow-2xl border border-amber-200/60 dark:border-amber-500/30 overflow-hidden my-auto backdrop-blur-xl">
           {/* HEADER */}
-          <div className="p-6 bg-gradient-to-b from-amber-500/10 via-amber-500/5 to-transparent border-b border-slate-100 text-center">
+          <div className="p-6 bg-gradient-to-b from-amber-500/15 via-amber-500/5 to-transparent border-b border-slate-200/70 dark:border-slate-700/70 text-center">
             <div className="flex items-center justify-center gap-3 mb-3">
               <img src={APP_CONFIG.logoSchool} alt="Logo SMPN 10" className="w-14 h-14 object-contain drop-shadow-md" />
               <img src={APP_CONFIG.logoMapel} alt="Logo Seni Budaya" className="w-14 h-14 object-contain drop-shadow-md" />
             </div>
-            <h2 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">SP-PPT SAMARINDA</h2>
-            <p className="text-xs text-slate-500 font-semibold mt-1">
+            <h2 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white tracking-tight font-display">
+              SP-PPT SAMARINDA
+            </h2>
+            <p className="text-xs text-slate-600 dark:text-slate-300 font-semibold mt-1">
               Sistem Penilaian & Manajemen Proyek Produksi Teater Kelas IX
             </p>
-            <p className="text-[11px] text-amber-700 font-bold mt-0.5">
+            <p className="text-[11px] text-amber-700 dark:text-amber-400 font-bold mt-0.5 tabular-nums">
               SMP Negeri 10 Samarinda • T.A. 2025/2026
             </p>
           </div>

@@ -1,6 +1,6 @@
 // src/services/firestoreService.ts
 import {
-  collection, deleteDoc, doc, getDoc, getDocs, onSnapshot, query,
+  collection, deleteDoc, doc, getDoc, getDocs, limit, onSnapshot, query,
   setDoc, updateDoc, where, writeBatch,
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../core/firebase';
@@ -11,6 +11,24 @@ import {
   TaskItem, UserProfile, UserRole,
 } from '../core/types';
 import { normalizeUserRole } from '../core/constants';
+import { CacheKeys, getCached, invalidateCache, isBrowserOnline, setCached } from '../core/offlineCache';
+
+const USERS_TTL_MS = 10 * 60 * 1000;
+const CLASSES_TTL_MS = 10 * 60 * 1000;
+const pendingUsersFetch = new Map<string, Promise<UserProfile[]>>();
+let pendingClassesFetch: Promise<ClassRoom[]> | null = null;
+
+export function invalidateUsersCache(classId?: string): void {
+  if (classId) {
+    invalidateCache(CacheKeys.usersByClass(classId));
+  } else {
+    invalidateCache('users:');
+  }
+}
+
+export function invalidateClassesCache(): void {
+  invalidateCache(CacheKeys.classes());
+}
 
 // ==========================================
 // SANITIZE
@@ -64,58 +82,82 @@ function enrichUser(u: UserProfile): UserProfile {
 }
 
 // ==========================================
-// USERS
+// USERS (CACHED & DEDUPLICATED)
 // ==========================================
-export async function fetchUsersByClass(classId: string): Promise<UserProfile[]> {
-  const found: Record<string, UserProfile> = {};
+export async function fetchUsersByClass(classId: string, forceRefresh = false): Promise<UserProfile[]> {
+  if (!classId) return [];
 
-  // Prefer indexed queries. Never scan the entire users collection.
-  try {
-    const qPrimary = query(collection(db, 'users'), where('classId', '==', classId));
-    const primarySnap = await getDocs(qPrimary);
-    primarySnap.docs.forEach(d => {
-      found[d.id] = enrichUser({ ...d.data(), uid: d.id } as UserProfile);
-    });
-  } catch (err) {
-    console.warn('fetchUsersByClass: classId query failed:', err);
+  const cacheKey = CacheKeys.usersByClass(classId);
+  const cached = getCached<UserProfile[]>(cacheKey, USERS_TTL_MS, true);
+
+  if (!forceRefresh && cached.data && (!cached.isStale || !isBrowserOnline())) {
+    return cached.data;
   }
 
-  try {
-    const qSecondary = query(collection(db, 'users'), where('classIds', 'array-contains', classId));
-    const secondarySnap = await getDocs(qSecondary);
-    secondarySnap.docs.forEach(d => {
-      if (!found[d.id]) {
-        found[d.id] = enrichUser({ ...d.data(), uid: d.id } as UserProfile);
-      }
-    });
-  } catch (err) {
-    console.warn('fetchUsersByClass: classIds query failed:', err);
+  if (!isBrowserOnline()) {
+    return cached.data || [];
   }
 
-  // Legacy fallback only: lookup by className. No collection-wide read.
-  if (Object.keys(found).length === 0) {
+  const existingPromise = pendingUsersFetch.get(classId);
+  if (existingPromise && !forceRefresh) {
+    return existingPromise;
+  }
+
+  const run = (async (): Promise<UserProfile[]> => {
+    const found: Record<string, UserProfile> = {};
+
     try {
-      const classSnap = await getDoc(doc(db, 'classes', classId));
-      const className = classSnap.exists() ? (classSnap.data().name as string | undefined) : undefined;
-      if (className) {
-        const qLegacy = query(collection(db, 'users'), where('className', '==', className));
-        const legacySnap = await getDocs(qLegacy);
-        legacySnap.docs.forEach(d => {
-          found[d.id] = enrichUser({ ...d.data(), uid: d.id } as UserProfile);
-        });
-      }
-    } catch (err) {
-      console.warn('fetchUsersByClass: legacy className fallback failed:', err);
-    }
-  }
+      const [primarySnap, secondarySnap] = await Promise.all([
+        getDocs(query(collection(db, 'users'), where('classId', '==', classId))).catch(() => null),
+        getDocs(query(collection(db, 'users'), where('classIds', 'array-contains', classId))).catch(() => null),
+      ]);
 
-  return Object.values(found).sort((a, b) => (a.displayName || '').localeCompare(b.displayName || ''));
+      primarySnap?.docs.forEach(d => {
+        found[d.id] = enrichUser({ ...d.data(), uid: d.id } as UserProfile);
+      });
+      secondarySnap?.docs.forEach(d => {
+        if (!found[d.id]) {
+          found[d.id] = enrichUser({ ...d.data(), uid: d.id } as UserProfile);
+        }
+      });
+
+      if (Object.keys(found).length === 0) {
+        try {
+          const classSnap = await getDoc(doc(db, 'classes', classId));
+          const className = classSnap.exists() ? (classSnap.data().name as string | undefined) : undefined;
+          if (className) {
+            const qLegacy = query(collection(db, 'users'), where('className', '==', className));
+            const legacySnap = await getDocs(qLegacy);
+            legacySnap.docs.forEach(d => {
+              found[d.id] = enrichUser({ ...d.data(), uid: d.id } as UserProfile);
+            });
+          }
+        } catch (err) {
+          console.warn('fetchUsersByClass: legacy className fallback failed:', err);
+        }
+      }
+
+      const sorted = Object.values(found).sort((a, b) => (a.displayName || '').localeCompare(b.displayName || ''));
+      if (sorted.length > 0 || !cached.data) {
+        setCached(cacheKey, sorted);
+      }
+      return sorted;
+    } catch (err) {
+      console.warn('fetchUsersByClass error, fallback cache:', err);
+      return cached.data || [];
+    } finally {
+      pendingUsersFetch.delete(classId);
+    }
+  })();
+
+  pendingUsersFetch.set(classId, run);
+  return run;
 }
 
 export async function repairUsersForClass(classId: string, className: string): Promise<{ fixed: number; total: number }> {
   let fixed = 0, total = 0;
   try {
-    const users = await fetchUsersByClass(classId);
+    const users = await fetchUsersByClass(classId, true);
     const batch = writeBatch(db);
     users.forEach(u => {
       total++;
@@ -129,7 +171,10 @@ export async function repairUsersForClass(classId: string, className: string): P
         fixed++;
       }
     });
-    if (fixed > 0) await batch.commit();
+    if (fixed > 0) {
+      await batch.commit();
+      invalidateUsersCache(classId);
+    }
   } catch (err) {
     console.error('repairUsersForClass error:', err);
     throw err;
@@ -155,33 +200,54 @@ export async function fetchUserProfile(uid: string): Promise<UserProfile | null>
 export async function updateUserProfile(uid: string, data: Partial<UserProfile>): Promise<void> {
   try {
     await updateDoc(doc(db, 'users', uid), sanitizeData({ ...data, updatedAt: new Date().toISOString() }));
+    invalidateUsersCache(data.classId);
   } catch (error) { handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`); }
 }
 
 const CLASSES_CACHE_KEY = 'spppt-classes-cache';
 
-export async function fetchClasses(): Promise<ClassRoom[]> {
-  if (!auth.currentUser) {
+export async function fetchClasses(forceRefresh = false): Promise<ClassRoom[]> {
+  const cachedV1 = getCached<ClassRoom[]>(CacheKeys.classes(), CLASSES_TTL_MS, true);
+  const readLegacyCache = (): ClassRoom[] => {
     try {
-      const cached = localStorage.getItem(CLASSES_CACHE_KEY);
-      if (cached) return JSON.parse(cached) as ClassRoom[];
-    } catch { /* abaikan */ }
+      const raw = localStorage.getItem(CLASSES_CACHE_KEY);
+      if (raw) return JSON.parse(raw) as ClassRoom[];
+    } catch { /* ignore */ }
     return [];
+  };
+
+  if (!auth.currentUser || !isBrowserOnline()) {
+    return cachedV1.data || readLegacyCache();
   }
-  try {
-    const snap = await getDocs(collection(db, 'classes'));
-    const list = snap.docs.map(d => ({ ...d.data(), id: d.id } as ClassRoom)).sort((a, b) => (a.name || '').localeCompare(b.name || ''));
-    try { localStorage.setItem(CLASSES_CACHE_KEY, JSON.stringify(list)); } catch { /* penyimpanan penuh/diblokir: abaikan */ }
-    return list;
-  } catch (error) {
-    // Kuota habis atau tidak ada koneksi: pakai daftar kelas terakhir yang berhasil dibaca.
+
+  if (!forceRefresh && cachedV1.data && !cachedV1.isStale) {
+    return cachedV1.data;
+  }
+
+  if (pendingClassesFetch && !forceRefresh) {
+    return pendingClassesFetch;
+  }
+
+  pendingClassesFetch = (async () => {
     try {
-      const cached = localStorage.getItem(CLASSES_CACHE_KEY);
-      if (cached) return JSON.parse(cached) as ClassRoom[];
-    } catch { /* abaikan */ }
-    handleFirestoreError(error, OperationType.LIST, 'classes');
-    return [];
-  }
+      const snap = await getDocs(collection(db, 'classes'));
+      const list = snap.docs
+        .map(d => ({ ...d.data(), id: d.id } as ClassRoom))
+        .sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+      setCached(CacheKeys.classes(), list);
+      try { localStorage.setItem(CLASSES_CACHE_KEY, JSON.stringify(list)); } catch { /* ignore */ }
+      return list;
+    } catch (error) {
+      const fallback = cachedV1.data || readLegacyCache();
+      if (fallback.length > 0) return fallback;
+      handleFirestoreError(error, OperationType.LIST, 'classes');
+      return [];
+    } finally {
+      pendingClassesFetch = null;
+    }
+  })();
+
+  return pendingClassesFetch;
 }
 
 // ==========================================
@@ -678,7 +744,7 @@ export function subscribeDriveSubmissions(
 // NOTIFICATIONS
 // ==========================================
 export function subscribeNotifications(userId: string, onUpdate: (notifs: SystemNotification[]) => void) {
-  const q = query(collection(db, 'notifications'), where('userId', '==', userId));
+  const q = query(collection(db, 'notifications'), where('userId', '==', userId), limit(120));
   return onSnapshot(q, snap => {
     const items = snap.docs.map(d => ({ ...d.data(), id: d.id } as SystemNotification));
     items.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
