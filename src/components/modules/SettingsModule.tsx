@@ -73,7 +73,7 @@ export const SettingsModule: React.FC = () => {
   const [weights, setWeights] = useState<Record<string, AssessorWeightConfig>>(() => {
     const initial: Record<string, AssessorWeightConfig> = {};
     ROLE_KEYS.forEach(k => {
-      initial[k] = { ...(ASSESSOR_WEIGHTS[k] || { GURU: 0, ATASAN: 50, REKAN: 50, BAWAHAN: 0 }) };
+      initial[k] = { ...(ASSESSOR_WEIGHTS[k]?.REGULAR || { GURU: 0, ATASAN: 50, REKAN: 50, BAWAHAN: 0 }) };
     });
     return initial;
   });

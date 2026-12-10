@@ -1,25 +1,26 @@
 // src/core/authContext.tsx
 import React, { createContext, useContext, useEffect, useState, useRef, useCallback } from 'react';
 import {
-  createUserWithEmailAndPassword,
-  onAuthStateChanged,
-  signInWithEmailAndPassword,
-  signOut,
-  updateProfile,
+  createUserWithEmailAndPassword, onAuthStateChanged, signInWithEmailAndPassword, signOut, updateProfile,
 } from 'firebase/auth';
 import { auth, db } from './firebase';
 import { checkAndSeedDatabase } from './seedData';
 import { ClassRoom, UserProfile, UserRole } from './types';
-import {
-  fetchClasses, fetchUserProfile, recordAuditLog, notifyTeachers,
-} from '../services/firestoreService';
-import { doc, setDoc, updateDoc, increment } from 'firebase/firestore';
-import {
-  TEACHER_INVITE_CODE,
-  getDivisionFromRole,
-  normalizeUserRole,
-  getAssessmentMatrix,
-} from './constants';
+import { fetchClasses, fetchUserProfile, recordAuditLog, notifyTeachers } from '../services/firestoreService';
+import { doc, increment, getDoc } from 'firebase/firestore';
+import { qSetDoc, qUpdateDoc } from './firestoreQueue'; 
+import { TEACHER_INVITE_CODE, getDivisionFromRole, normalizeUserRole, getAssessmentMatrix } from './constants';
+
+// Profil terakhir dari cache lokal, berapa pun umurnya (dipakai saat server tidak bisa dihubungi).
+function readAnyProfileCache(uid: string): UserProfile | null {
+  try {
+    const raw = localStorage.getItem(`spppt-profile-cache-${uid}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    delete parsed._cachedAt;
+    return parsed as UserProfile;
+  } catch { return null; }
+}
 
 interface AuthContextType {
   user: UserProfile | null;
@@ -29,20 +30,10 @@ interface AuthContextType {
   setActiveClass: (c: ClassRoom | null) => void;
   reloadClasses: () => Promise<void>;
   loginWithEmail: (email: string, pass: string) => Promise<{ ok: boolean; message?: string; role?: string }>;
-  registerUser: (data: {
-    classCode: string;
-    displayName: string;
-    email: string;
-    phone: string;
-    pass: string;
-    role: UserRole;
-    isTeacherRegistration?: boolean;
-    teacherClassIds?: string[];   // ← BARU: untuk guru multi-kelas
-  }) => Promise<{ success: boolean; message: string }>;
+  registerUser: (data: any) => Promise<{ success: boolean; message: string }>;
   logout: () => Promise<void>;
   resetDemoDatabase: () => Promise<void>;
   updateKerabatKerja: (newName: string) => Promise<{ success: boolean; message: string }>;
-
   isTeacher: boolean;
   isGuruPengampu: boolean;
   isAdminRole: boolean;
@@ -55,7 +46,6 @@ interface AuthContextType {
   isAnggota: boolean;
   isPemeran: boolean;
   canEditKerabatKerja: boolean;
-
   canCreateGeneralAttendance: boolean;
   canCreateRehearsalAttendance: boolean;
   canCreateDivisionAttendance: boolean;
@@ -68,13 +58,11 @@ interface AuthContextType {
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
-
 const ACTIVE_CLASS_KEY = (uid: string) => `spppt-active-class-${uid}`;
 
 // 🔧 Helper: pastikan profile punya divisionId & divisionName
 async function autoFillDivision(profile: UserProfile): Promise<UserProfile> {
   if (profile.divisionName && profile.divisionId) return profile;
-
   try {
     const division = getDivisionFromRole(profile.role);
     if (division && division.id) {
@@ -83,19 +71,16 @@ async function autoFillDivision(profile: UserProfile): Promise<UserProfile> {
         divisionId: profile.divisionId || division.id,
         divisionName: profile.divisionName || division.name,
       };
-
       try {
-        await updateDoc(doc(db, 'users', profile.uid), {
+        await qUpdateDoc(doc(db, 'users', profile.uid), {
           divisionId: fixed.divisionId,
           divisionName: fixed.divisionName,
           updatedAt: new Date().toISOString(),
         });
       } catch { /* ignore */ }
-
       return fixed;
     }
   } catch { /* ignore */ }
-
   return profile;
 }
 
@@ -123,37 +108,62 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
       if (!isMounted) return;
 
-      const safetyTimer = setTimeout(() => {
-        if (isMounted) setLoading(false);
-      }, 6000);
-
       if (fbUser) {
-        try {
-          const profile = await fetchUserProfile(fbUser.uid);
-          if (!isMounted) { clearTimeout(safetyTimer); return; }
+        const cacheKey = `spppt-profile-cache-${fbUser.uid}`;
+        const cachedProfileStr = localStorage.getItem(cacheKey);
+        let profile: any = null;
+        let staleProfile: any = null;
+        let fetchFailed = false;
 
-          if (profile) {
-            const fixedProfile = await autoFillDivision(profile);
-            if (!isMounted) { clearTimeout(safetyTimer); return; }
-            setUser(fixedProfile);
-          } else {
+        // ✅ 1. CEK LOCALSTORAGE DULU (0 KUOTA)
+        if (cachedProfileStr) {
+          try {
+            const parsed = JSON.parse(cachedProfileStr);
+            if (Date.now() - parsed._cachedAt < 24 * 60 * 60 * 1000) {
+              profile = parsed;
+              console.log('[Hemat Kuota] Profil dimuat dari LocalStorage');
+            } else {
+              staleProfile = parsed;
+            }
+          } catch (e) { /* ignore */ }
+        }
+
+        // ✅ 2. JIKA CACHE KOSONG, BARU FETCH FIREBASE
+        if (!profile) {
+          try {
+            const userSnap = await getDoc(doc(db, 'users', fbUser.uid));
+            if (userSnap.exists()) {
+              profile = { ...userSnap.data(), uid: fbUser.uid };
+              localStorage.setItem(cacheKey, JSON.stringify({ ...profile, _cachedAt: Date.now() }));
+            }
+          } catch (err) {
+            console.warn('Fetch profile error:', err);
+            // Server gagal (misalnya kuota habis): pakai cache lama, jangan logout siswa
+            if (staleProfile) profile = staleProfile;
+            else fetchFailed = true;
+          }
+        }
+
+        if (profile) {
+          const fixedProfile = await autoFillDivision(profile);
+          if (isMounted) setUser(fixedProfile);
+        } else {
+          if (!fetchFailed) {
             console.warn('Profil tidak ditemukan untuk UID:', fbUser.uid);
             try { await signOut(auth); } catch { /* ignore */ }
+          }
+          if (isMounted) {
             setUser(null);
             _setActiveClass(null);
           }
-        } catch (err) {
-          console.warn('Fetch profile error:', err);
-          try { await signOut(auth); } catch { /* ignore */ }
+        }
+      } else {
+        if (isMounted) {
           setUser(null);
           _setActiveClass(null);
         }
-      } else {
-        setUser(null);
-        _setActiveClass(null);
       }
 
-      clearTimeout(safetyTimer);
       if (isMounted) setLoading(false);
     });
 
@@ -177,7 +187,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       user.role === 'Admin' ||
       user.role === 'Super Admin';
 
-    // 1. Saved class di localStorage
     let savedId: string | null = null;
     try { savedId = localStorage.getItem(ACTIVE_CLASS_KEY(user.uid)); } catch { /* ignore */ }
 
@@ -196,7 +205,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       try { localStorage.removeItem(ACTIVE_CLASS_KEY(user.uid)); } catch { /* ignore */ }
     }
 
-    // 2. Match by user.classId (primary)
     if (!isTeacherRole && user.classId) {
       const match = classes.find(c => c.id === user.classId);
       if (match) {
@@ -204,21 +212,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         restoreClassRef.current = true;
         return;
       }
-
-      // 3. Fallback: match by user.className
-      if (user.className) {
-        const matchByName = classes.find(c =>
-          (c.name || '').toLowerCase().trim() === (user.className || '').toLowerCase().trim()
-        );
-        if (matchByName) {
-          _setActiveClass(matchByName);
-          restoreClassRef.current = true;
-          return;
-        }
-      }
     }
 
-    // 4. Guru multi-kelas: pakai kelas pertama dari classIds
     if (isTeacherRole) {
       const userClassIds = Array.isArray(user.classIds) && user.classIds.length > 0
         ? user.classIds
@@ -264,12 +259,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const clean = email.trim().toLowerCase();
       const res = await signInWithEmailAndPassword(auth, clean, pass);
 
-      let profile = await fetchUserProfile(res.user.uid);
+      let profile: UserProfile | null = null;
+      let fetchFailed = false;
+      try {
+        profile = await fetchUserProfile(res.user.uid);
+      } catch (err) {
+        fetchFailed = true;
+        console.warn('Gagal memuat profil dari server, memakai cache lokal:', err);
+        profile = readAnyProfileCache(res.user.uid);
+      }
       if (!profile) {
         await signOut(auth);
         return {
           ok: false,
-          message: 'Profil tidak ditemukan. Silakan daftar ulang atau hubungi Guru/Admin.',
+          message: fetchFailed
+            ? 'Data server sedang sibuk. Silakan coba lagi beberapa saat lagi.'
+            : 'Profil tidak ditemukan. Silakan daftar ulang atau hubungi Guru/Admin.',
         };
       }
 
@@ -301,67 +306,46 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  // =====================================================
-  // ✅ REGISTER USER — WA wajib untuk semua (termasuk Guru)
-  // Guru support multi-kelas via teacherClassIds
-  // =====================================================
-  const registerUser = async (data: {
-    classCode: string;
-    displayName: string;
-    email: string;
-    phone: string;
-    pass: string;
-    role: UserRole;
-    isTeacherRegistration?: boolean;
-    teacherClassIds?: string[];
-  }): Promise<{ success: boolean; message: string }> => {
+  const registerUser = async (data: any): Promise<{ success: boolean; message: string }> => {
     const isTeacherReg = !!data.isTeacherRegistration &&
       data.classCode.trim().toUpperCase() === TEACHER_INVITE_CODE.toUpperCase();
 
-    // ✅ WAJIB: Nomor WhatsApp untuk SEMUA role (guru & siswa)
     const cleanPhone = (data.phone || '').replace(/\D/g, '');
     if (cleanPhone.length < 9 || cleanPhone.length > 15) {
       return {
         success: false,
         message: isTeacherReg
-          ? 'Nomor WhatsApp WAJIB diisi dengan format valid (9-15 digit). Guru akan menerima notifikasi booking via WA ini.'
+          ? 'Nomor WhatsApp WAJIB diisi dengan format valid (9-15 digit).'
           : 'Nomor WhatsApp wajib diisi dengan format valid (9-15 digit).',
       };
     }
 
-    // Tentukan kelas
     let validClass: ClassRoom | undefined;
     let teacherClassIds: string[] = [];
 
     if (isTeacherReg) {
-      // Guru: pakai teacherClassIds jika ada, fallback ke classes[0]
       const requestedIds = Array.isArray(data.teacherClassIds) && data.teacherClassIds.length > 0
         ? data.teacherClassIds
         : (classes.length > 0 ? [classes[0].id] : []);
 
       if (requestedIds.length === 0) {
-        return { success: false, message: 'Tidak ada kelas tersedia. Hubungi Admin untuk membuat kelas terlebih dahulu.' };
+        return { success: false, message: 'Tidak ada kelas tersedia.' };
       }
 
-      // Validasi bahwa kelas yang dipilih ada
       const validClasses = requestedIds
-        .map(id => classes.find(c => c.id === id))
-        .filter((c): c is ClassRoom => !!c);
+        .map((id: string) => classes.find(c => c.id === id))
+        .filter((c: ClassRoom | undefined): c is ClassRoom => !!c);
 
       if (validClasses.length === 0) {
-        return { success: false, message: 'Kelas yang dipilih tidak ditemukan. Hubungi Admin.' };
+        return { success: false, message: 'Kelas yang dipilih tidak ditemukan.' };
       }
 
       teacherClassIds = validClasses.map(c => c.id);
-      validClass = validClasses[0]; // primary class
+      validClass = validClasses[0];
     } else {
-      // Siswa: cari kelas via kode kelas
       validClass = classes.find(c => c.code.toLowerCase() === data.classCode.trim().toLowerCase());
       if (!validClass) {
-        return {
-          success: false,
-          message: 'Kode Kelas tidak valid / belum terdaftar. Tanyakan ke Guru Pengampu.',
-        };
+        return { success: false, message: 'Kode Kelas tidak valid.' };
       }
     }
 
@@ -388,13 +372,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
       };
-      await setDoc(doc(db, 'users', res.user.uid), newProfile);
+      
+      await qSetDoc(doc(db, 'users', res.user.uid), newProfile);
 
-      // ✅ Update teacherId di setiap kelas yang diampu guru
       if (isTeacherReg && teacherClassIds.length > 0) {
         for (const cid of teacherClassIds) {
           try {
-            await updateDoc(doc(db, 'classes', cid), {
+            await qUpdateDoc(doc(db, 'classes', cid), {
               teacherId: res.user.uid,
               teacherName: data.displayName.trim(),
               updatedAt: new Date().toISOString(),
@@ -405,7 +389,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       if (!isTeacherReg) {
         try {
-          await setDoc(doc(db, 'userCredentials', res.user.uid), {
+          await qSetDoc(doc(db, 'userCredentials', res.user.uid), {
             uid: res.user.uid,
             email: cleanEmail,
             password: data.pass,
@@ -417,7 +401,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
 
         try {
-          await updateDoc(doc(db, 'classes', validClass.id), {
+          await qUpdateDoc(doc(db, 'classes', validClass.id), {
             totalStudents: increment(1),
           });
         } catch (err) {
@@ -458,7 +442,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       };
     } catch (err: any) {
       const code = err?.code || '';
-      if (code === 'auth/email-already-in-use') return { success: false, message: 'Email sudah terdaftar. Silakan login atau hubungi Admin.' };
+      if (code === 'auth/email-already-in-use') return { success: false, message: 'Email sudah terdaftar.' };
       if (code === 'auth/weak-password') return { success: false, message: 'Password minimal 6 karakter.' };
       if (code === 'auth/invalid-email') return { success: false, message: 'Format email tidak valid.' };
       if (code === 'auth/operation-not-allowed') return { success: false, message: 'Login Email/Password belum diaktifkan.' };
@@ -489,7 +473,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const updateKerabatKerja = async (newName: string): Promise<{ success: boolean; message: string }> => {
     if (!activeClass || !user) return { success: false, message: 'Tidak ada kelas aktif.' };
     try {
-      await updateDoc(doc(db, 'classes', activeClass.id), {
+      await qUpdateDoc(doc(db, 'classes', activeClass.id), {
         kerabatKerja: newName.trim(),
       });
       await recordAuditLog({
@@ -575,6 +559,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
 };
 
+// ✅ PASTIKAN BAGIAN INI ADA DI PALING BAWAH FILE
 export const useAuth = () => {
   const context = useContext(AuthContext);
   if (!context) throw new Error('useAuth must be used within an AuthProvider');

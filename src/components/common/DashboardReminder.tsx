@@ -164,21 +164,36 @@ export const DashboardReminder: React.FC<{ onNavigate: (module: string) => void 
     // BOOKING subscriptions — pending + overdue
     let unsubBookings = () => {};
     if (isTeacher || isAdminRole) {
+      // Firestore 'in' maksimal 30 nilai: kelas dibagi per 30, lalu hasilnya digabung.
       const classIds = classes.map(c => c.id);
-      let qBookings;
-      if (classIds.length > 0 && classIds.length <= 30) {
-        qBookings = query(collection(db, 'bookings'), where('classId', 'in', classIds));
+      if (classIds.length > 0) {
+        const perChunk: Record<number, any[]> = {};
+        const recompute = () => {
+          const all = Object.values(perChunk).flat();
+          const currentNow = new Date();
+          setPendingBookings(all.filter(b => b.status === 'PENDING'));
+          setOverdueBookings(all.filter(b => isBookingOverdue(b, currentNow)));
+        };
+        const unsubs: (() => void)[] = [];
+        for (let i = 0, idx = 0; i < classIds.length; i += 30, idx++) {
+          const chunk = classIds.slice(i, i + 30);
+          unsubs.push(onSnapshot(
+            query(collection(db, 'bookings'), where('classId', 'in', chunk)),
+            snap => {
+              perChunk[idx] = snap.docs.map(d => ({ ...d.data(), id: d.id }));
+              recompute();
+            }
+          ));
+        }
+        unsubBookings = () => unsubs.forEach(u => u());
       } else {
-        qBookings = query(collection(db, 'bookings'));
+        unsubBookings = onSnapshot(query(collection(db, 'bookings')), snap => {
+          const all: any[] = snap.docs.map(d => ({ ...d.data(), id: d.id }));
+          const currentNow = new Date();
+          setPendingBookings(all.filter(b => b.status === 'PENDING'));
+          setOverdueBookings(all.filter(b => isBookingOverdue(b, currentNow)));
+        });
       }
-      unsubBookings = onSnapshot(qBookings, snap => {
-        const all = snap.docs.map(d => ({ ...d.data(), id: d.id }));
-        const pending = all.filter(b => b.status === 'PENDING');
-        const currentNow = new Date();
-        const overdue = all.filter(b => isBookingOverdue(b, currentNow));
-        setPendingBookings(pending);
-        setOverdueBookings(overdue);
-      });
     } else if (activeClass) {
       const qBookings = query(collection(db, 'bookings'), where('classId', '==', activeClass.id));
       unsubBookings = onSnapshot(qBookings, snap => {
@@ -203,7 +218,7 @@ export const DashboardReminder: React.FC<{ onNavigate: (module: string) => void 
     const q = query(collection(db, 'kasSettings'), where('classId', '==', activeClass.id));
     const unsub = onSnapshot(q, snap => {
       if (snap.empty) { setKas(null); return; }
-      const s = { ...snap.docs[0].data(), id: snap.docs[0].id };
+      const s: any = { ...snap.docs[0].data(), id: snap.docs[0].id };
       setKas(s.active ? s : null);
     });
     return () => unsub();

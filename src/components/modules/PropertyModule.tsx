@@ -56,7 +56,7 @@ export const PropertyModule: React.FC = () => {
   const canManage = user && (
     user.role === 'Koordinator Perlengkapan' ||
     user.role.startsWith('Anggota Perlengkapan') ||
-    user.role === 'Guru Pengampu' || user.role === 'Guru Pengampu' ||
+    user.role === 'Guru Pengampu' ||
     user.role === 'Admin' || user.role === 'Super Admin'
   );
 

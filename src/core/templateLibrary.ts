@@ -231,10 +231,10 @@ const vTable = (
   data: Record<string, any>,
   key: string,
   colCount: number,
-  fallback: string[][]
+  fallback: (string | number)[][]
 ): string[][] => {
   const rows = parseTable(data?.[key], colCount);
-  return rows.length > 0 ? rows : fallback;
+  return rows.length > 0 ? rows : fallback.map(r => r.map(c => String(c)));
 };
 
 const fmtRp = (n: number): string => `Rp ${Number(n || 0).toLocaleString('id-ID')}`;

@@ -9,6 +9,7 @@ import { useToast } from '../common/Toast';
 import {
   collection, query, where, onSnapshot, doc, setDoc, deleteDoc,
   writeBatch,
+  updateDoc,
 } from 'firebase/firestore';
 import { db } from '../../core/firebase';
 import { recordAuditLog } from '../../services/firestoreService';

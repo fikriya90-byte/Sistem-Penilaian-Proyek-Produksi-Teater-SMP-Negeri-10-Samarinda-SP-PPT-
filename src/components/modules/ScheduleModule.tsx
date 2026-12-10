@@ -83,10 +83,21 @@ export const ScheduleModule: React.FC = () => {
     let unsubSchedules: () => void;
 
     if (canSeeAllClasses) {
-      const q = query(collection(db, 'schedules'));
-      unsubSchedules = onSnapshot(q, snap => {
-        setSchedules(snap.docs.map(d => ({ ...d.data(), id: d.id } as ScheduleEvent)));
-      });
+      // Hanya kelas yang diampu (maks. 30 per query 'in'), bukan seluruh koleksi schedules.
+      const ids = (classes && classes.length > 0 ? classes.map(c => c.id) : [activeClass.id]);
+      const perChunk: Record<number, ScheduleEvent[]> = {};
+      const unsubs: (() => void)[] = [];
+      for (let i = 0, idx = 0; i < ids.length; i += 30, idx++) {
+        const chunk = ids.slice(i, i + 30);
+        unsubs.push(onSnapshot(
+          query(collection(db, 'schedules'), where('classId', 'in', chunk)),
+          snap => {
+            perChunk[idx] = snap.docs.map(d => ({ ...d.data(), id: d.id } as ScheduleEvent));
+            setSchedules(Object.values(perChunk).flat());
+          }
+        ));
+      }
+      unsubSchedules = () => unsubs.forEach(u => u());
     } else {
       unsubSchedules = subscribeSchedules(activeClass.id, setSchedules);
     }
@@ -188,7 +199,7 @@ export const ScheduleModule: React.FC = () => {
         location: location.trim(),
         participants: 'Sesuai Target', 
         targetUserIds: finalTargetIds, 
-        divisionName: '', 
+        divisionName: '' as const, 
         pic: user.displayName,
         description: description.trim(),
       };

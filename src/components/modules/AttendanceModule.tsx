@@ -237,6 +237,8 @@ export const AttendanceModule: React.FC = () => {
         studentId: user.uid,
         studentName: user.displayName,
         classId: activeClass.id,
+        role: user.role,
+        timestamp: new Date().toISOString(),
         status,
       });
       showToast(`Absen tercatat: ${status}`, 'success');

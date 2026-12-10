@@ -18,6 +18,8 @@ import {
   TemplateDef, TemplateCategory, TemplateContext,
 } from '../../core/templateLibrary';
 import { TemplateFillModal } from './TemplateFillModal';
+import { ReportTemplatesTab } from './ReportTemplatesTab';
+import { getReportTemplatesForRole } from '../../core/reportTemplates';
 
 const ICONS: Record<string, any> = {
   FileText, FileCheck, Layers, BookOpen, Music, Package, Scissors, Palette,
@@ -67,7 +69,7 @@ export const TemplateHubModule: React.FC = () => {
   const { user, activeClass, isGuruPengampu, isAdminRole, isPimprod } = useAuth();
   const { showToast } = useToast();
 
-  const [activeTab, setActiveTab] = useState<'templates' | 'submissions'>('templates');
+  const [activeTab, setActiveTab] = useState<'templates' | 'reports' | 'submissions'>('templates');
   const [filterCategory, setFilterCategory] = useState<'ALL' | TemplateCategory>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [submissions, setSubmissions] = useState<TemplateSubmission[]>([]);
@@ -118,95 +120,28 @@ export const TemplateHubModule: React.FC = () => {
       .then(setMembers)
       .catch(err => console.warn('Members error:', err));
 
-    // 2. Productions
-    const qProd = query(collection(db, 'productions'), where('classId', '==', activeClass.id));
-    const unsubProd = onSnapshot(qProd, snap => {
-      setProductions(snap.docs.map(d => ({ ...d.data(), id: d.id })));
-    }, err => console.warn('Productions error:', err));
-
-    // 3. Schedules
-    const qSch = query(collection(db, 'schedules'), where('classId', '==', activeClass.id));
-    const unsubSch = onSnapshot(qSch, snap => {
-      setSchedules(snap.docs.map(d => ({ ...d.data(), id: d.id })));
-    }, err => console.warn('Schedules error:', err));
-
-    // 4. RAB Items
-    const qRab = query(collection(db, 'rabItems'), where('classId', '==', activeClass.id));
-    const unsubRab = onSnapshot(qRab, snap => {
-      setRabItems(snap.docs.map(d => ({ ...d.data(), id: d.id })));
-    }, err => console.warn('RAB error:', err));
-
-    // 5. Kas Settings
-    const qKas = query(collection(db, 'kasSettings'), where('classId', '==', activeClass.id));
-    const unsubKas = onSnapshot(qKas, snap => {
-      setKasSettings(snap.docs.map(d => ({ ...d.data(), id: d.id })));
-    }, err => console.warn('Kas settings error:', err));
-
-    // 6. Kas Payments
-    const qPay = query(collection(db, 'kasPayments'), where('classId', '==', activeClass.id));
-    const unsubPay = onSnapshot(qPay, snap => {
-      setKasPayments(snap.docs.map(d => ({ ...d.data(), id: d.id })));
-    }, err => console.warn('Kas payments error:', err));
-
-    // 7. Cash Entries
-    const qCash = query(collection(db, 'cashEntries'), where('classId', '==', activeClass.id));
-    const unsubCash = onSnapshot(qCash, snap => {
-      setCashEntries(snap.docs.map(d => ({ ...d.data(), id: d.id })));
-    }, err => console.warn('Cash entries error:', err));
-
-    // 8. Attendance Sessions
-    const qAttSes = query(collection(db, 'attendanceSessions'), where('classId', '==', activeClass.id));
-    const unsubAttSes = onSnapshot(qAttSes, snap => {
-      setAttendanceSessions(snap.docs.map(d => ({ ...d.data(), id: d.id })));
-    }, err => console.warn('Attendance sessions error:', err));
-
-    // 9. Attendance Records
-    const qAttRec = query(collection(db, 'attendanceRecords'), where('classId', '==', activeClass.id));
-    const unsubAttRec = onSnapshot(qAttRec, snap => {
-      setAttendanceRecords(snap.docs.map(d => ({ ...d.data(), id: d.id })));
-    }, err => console.warn('Attendance records error:', err));
-
-    // 10. Properties
-    const qProps = query(collection(db, 'properties'), where('classId', '==', activeClass.id));
-    const unsubProps = onSnapshot(qProps, snap => {
-      setProperties(snap.docs.map(d => ({ ...d.data(), id: d.id })));
-    }, err => console.warn('Properties error:', err));
-
-    // 11. Costumes
-    const qCost = query(collection(db, 'costumes'), where('classId', '==', activeClass.id));
-    const unsubCost = onSnapshot(qCost, snap => {
-      setCostumes(snap.docs.map(d => ({ ...d.data(), id: d.id })));
-    }, err => console.warn('Costumes error:', err));
-
-    // 12. Face Charts
-    const qFace = query(collection(db, 'faceCharts'), where('classId', '==', activeClass.id));
-    const unsubFace = onSnapshot(qFace, snap => {
-      setFaceCharts(snap.docs.map(d => ({ ...d.data(), id: d.id })));
-    }, err => console.warn('Face charts error:', err));
-
-    // 13. Music Cues
-    const qMusic = query(collection(db, 'musicCues'), where('classId', '==', activeClass.id));
-    const unsubMusic = onSnapshot(qMusic, snap => {
-      setMusicCues(snap.docs.map(d => ({ ...d.data(), id: d.id })));
-    }, err => console.warn('Music cues error:', err));
-
-    // 14. Prompt Books
-    const qPrompt = query(collection(db, 'promptBooks'), where('classId', '==', activeClass.id));
-    const unsubPrompt = onSnapshot(qPrompt, snap => {
-      setPromptBooks(snap.docs.map(d => ({ ...d.data(), id: d.id })));
-    }, err => console.warn('Prompt books error:', err));
-
-    // 15. Notulensi
-    const qNotu = query(collection(db, 'notulensi'), where('classId', '==', activeClass.id));
-    const unsubNotu = onSnapshot(qNotu, snap => {
-      setNotulensi(snap.docs.map(d => ({ ...d.data(), id: d.id })));
-    }, err => console.warn('Notulensi error:', err));
-
-    // 16. Documents
-    const qDocs = query(collection(db, 'documents'), where('classId', '==', activeClass.id));
-    const unsubDocs = onSnapshot(qDocs, snap => {
-      setDocuments(snap.docs.map(d => ({ ...d.data(), id: d.id })));
-    }, err => console.warn('Documents error:', err));
+    // 2–16. Data pendukung template: dibaca sekali saat modul dibuka (bukan real-time)
+    // agar tidak membuka 15 listener sekaligus dan menghemat kuota baca.
+    const oneShot = (colName: string, setter: (rows: any[]) => void) => {
+      getDocs(query(collection(db, colName), where('classId', '==', activeClass.id)))
+        .then(snap => setter(snap.docs.map(d => ({ ...d.data(), id: d.id }))))
+        .catch(err => console.warn(colName + ' error:', err));
+    };
+    oneShot('productions', setProductions);
+    oneShot('schedules', setSchedules);
+    oneShot('rabItems', setRabItems);
+    oneShot('kasSettings', setKasSettings);
+    oneShot('kasPayments', setKasPayments);
+    oneShot('cashEntries', setCashEntries);
+    oneShot('attendanceSessions', setAttendanceSessions);
+    oneShot('attendanceRecords', setAttendanceRecords);
+    oneShot('properties', setProperties);
+    oneShot('costumes', setCostumes);
+    oneShot('faceCharts', setFaceCharts);
+    oneShot('musicCues', setMusicCues);
+    oneShot('promptBooks', setPromptBooks);
+    oneShot('notulensi', setNotulensi);
+    oneShot('documents', setDocuments);
 
     // 17. Template Submissions
     const q1 = query(collection(db, 'templateSubmissions'), where('classId', '==', activeClass.id));
@@ -234,10 +169,7 @@ export const TemplateHubModule: React.FC = () => {
     }
 
     return () => {
-      unsubProd(); unsubSch(); unsubRab(); unsubKas(); unsubPay();
-      unsubCash(); unsubAttSes(); unsubAttRec(); unsubProps();
-      unsubCost(); unsubFace(); unsubMusic(); unsubPrompt();
-      unsubNotu(); unsubDocs(); unsub1(); if (unsub2) unsub2();
+      unsub1(); if (unsub2) unsub2();
     };
   }, [activeClass, user]);
 
@@ -612,6 +544,21 @@ export const TemplateHubModule: React.FC = () => {
           }`}>
           <Library className="w-3.5 h-3.5" /> Template ({TEMPLATE_LIBRARY.length})
         </button>
+
+        {getReportTemplatesForRole(user?.role).length > 0 && (
+          <button
+            onClick={() => setActiveTab('reports')}
+            className={`px-4 py-2.5 rounded-xl text-xs font-bold transition flex items-center gap-2 ${
+              activeTab === 'reports'
+                ? 'bg-purple-600 text-white shadow-md'
+                : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
+            }`}
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            Laporan Peran ({getReportTemplatesForRole(user?.role).length})
+          </button>
+        )}
+
         <button onClick={() => setActiveTab('submissions')}
           className={`px-4 py-2.5 rounded-xl text-xs font-bold transition flex items-center gap-2 ${
             activeTab === 'submissions' ? 'bg-emerald-600 text-white shadow-md' : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
@@ -620,31 +567,33 @@ export const TemplateHubModule: React.FC = () => {
         </button>
       </div>
 
-      {/* FILTER BAR */}
-      <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-sm flex flex-col md:flex-row gap-3">
-        <div className="relative flex-1">
-          <Search className="w-4 h-4 absolute left-3.5 top-3 text-slate-400" />
-          <input type="text" placeholder="Cari template atau hasil karya..."
-            value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full pl-10 pr-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-white" />
-        </div>
-        <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none">
-          <button onClick={() => setFilterCategory('ALL')}
-            className={`px-3 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition ${
-              filterCategory === 'ALL' ? 'bg-slate-900 dark:bg-slate-700 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-            }`}>
-            Semua
-          </button>
-          {TEMPLATE_CATEGORIES.map(c => (
-            <button key={c.id} onClick={() => setFilterCategory(c.id)}
-              className={`px-3 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition border ${
-                filterCategory === c.id ? c.color : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+      {/* FILTER BAR (hanya untuk tab templates & submissions) */}
+      {activeTab !== 'reports' && (
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-sm flex flex-col md:flex-row gap-3">
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 absolute left-3.5 top-3 text-slate-400" />
+            <input type="text" placeholder="Cari template atau hasil karya..."
+              value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)}
+              className="w-full pl-10 pr-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-white" />
+          </div>
+          <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none">
+            <button onClick={() => setFilterCategory('ALL')}
+              className={`px-3 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition ${
+                filterCategory === 'ALL' ? 'bg-slate-900 dark:bg-slate-700 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
               }`}>
-              {c.label}
+              Semua
             </button>
-          ))}
+            {TEMPLATE_CATEGORIES.map(c => (
+              <button key={c.id} onClick={() => setFilterCategory(c.id)}
+                className={`px-3 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition border ${
+                  filterCategory === c.id ? c.color : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                }`}>
+                {c.label}
+              </button>
+            ))}
+          </div>
         </div>
-      </div>
+      )}
 
       {/* TAB TEMPLATES */}
       {activeTab === 'templates' && (
@@ -753,6 +702,9 @@ export const TemplateHubModule: React.FC = () => {
           )}
         </>
       )}
+
+      {/* TAB REPORTS — LAPORAN PERAN */}
+      {activeTab === 'reports' && <ReportTemplatesTab />}
 
       {/* TAB SUBMISSIONS */}
       {activeTab === 'submissions' && (

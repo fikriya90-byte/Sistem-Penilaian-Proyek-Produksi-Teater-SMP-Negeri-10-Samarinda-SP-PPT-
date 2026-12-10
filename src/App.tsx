@@ -1,8 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import {
-  Home, MessageSquare, Users, Wallet, Megaphone, Bell, Calculator,
-  Plus, X, CheckSquare
-} from 'lucide-react';
+import { Home, MessageSquare, Users, Wallet, Megaphone, Bell, Calculator, Plus, X, CheckSquare, Clock } from 'lucide-react';
 
 import { AuthProvider, useAuth } from './core/authContext';
 import { ThemeProvider } from './core/themeContext';
@@ -59,22 +56,31 @@ import { GradeRecapModule } from './components/modules/GradeRecapModule';
 import { TemplateHubModule } from './components/modules/TemplateHubModule';
 import { ActivityCalendarModule } from './components/modules/ActivityCalendarModule';
 
+// ✅ IMPORT ANTRIAN
+import { firestoreQueue } from './core/firestoreQueue';
+
 const NAV_STORAGE_KEY = 'spppt-current-module';
 const VIEW_STORAGE_KEY = 'spppt-view';
 
-const WELCOME_MODULES = [
-  'dashboard', 'informasi', 'notifikasi', 'panduan', 'pengaturan',
-  'aktivitas', 'notulensi', 'backup', 'inter-class', 'debug-users', 'welcome-broadcast',
-  'welcome-booking',
-];
+const WELCOME_MODULES = ['dashboard', 'informasi', 'notifikasi', 'panduan', 'pengaturan', 'aktivitas', 'notulensi', 'backup', 'inter-class', 'debug-users', 'welcome-broadcast', 'welcome-booking'];
+const IN_CLASS_MODULES = ['nilai', 'nilai-saya', 'absensi', 'statistik-absensi', 'kas', 'rab', 'tugas', 'progress-tugas', 'jadwal', 'master-timeline', 'content-schedule', 'division-schedule', 'director-timeline', 'properti', 'musik', 'rias', 'busana', 'broadcast', 'aduan', 'dokumen', 'struktur', 'studio', 'kelola-siswa', 'kelola-tahapan', 'jadwal-penilaian', 'moderasi', 'booking', 'admin-dashboard', 'rekap-nilai', 'template-hub', 'activity-calendar'];
 
-const IN_CLASS_MODULES = [
-  'nilai', 'nilai-saya', 'absensi', 'statistik-absensi', 'kas', 'rab', 'tugas',
-  'progress-tugas', 'jadwal', 'master-timeline', 'content-schedule', 'division-schedule',
-  'director-timeline', 'properti', 'musik', 'rias', 'busana', 'broadcast', 'aduan',
-  'dokumen', 'struktur', 'studio', 'kelola-siswa', 'kelola-tahapan', 'jadwal-penilaian',
-  'moderasi', 'booking', 'admin-dashboard', 'rekap-nilai', 'template-hub', 'activity-calendar',
-];
+// ✅ KOMPONEN INDIKATOR ANTRIAN
+const QueueIndicator = () => {
+  const [count, setCount] = useState(0);
+  useEffect(() => {
+    return firestoreQueue.subscribe(setCount);
+  }, []);
+
+  if (count === 0) return null;
+
+  return (
+    <div className="fixed top-20 right-4 z-[999] bg-amber-500 text-slate-950 px-4 py-2.5 rounded-xl text-xs font-bold shadow-xl animate-pulse flex items-center gap-2 border-2 border-amber-400">
+      <Clock className="w-4 h-4 animate-spin" />
+      Menyinkronkan data ({count} antrian)...
+    </div>
+  );
+};
 
 const LoadingScreen = ({ text }: { text: string }) => (
   <div className="min-h-screen flex flex-col items-center justify-center bg-slate-950 text-white p-4">
@@ -141,7 +147,7 @@ const MainLayout: React.FC = () => {
     try {
       const saved = localStorage.getItem(VIEW_STORAGE_KEY);
       if (saved === 'in-class' || saved === 'welcome') return saved;
-    } catch { /* ignore */ }
+    } catch {}
     return 'welcome';
   });
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
@@ -150,76 +156,43 @@ const MainLayout: React.FC = () => {
   const viewInitRef = useRef(false);
 
   const stateRef = useRef({ activeClass, isGuruPengampu, isAdminRole, view });
-  useEffect(() => {
-    stateRef.current = { activeClass, isGuruPengampu, isAdminRole, view };
-  }, [activeClass, isGuruPengampu, isAdminRole, view]);
+  useEffect(() => { stateRef.current = { activeClass, isGuruPengampu, isAdminRole, view }; }, [activeClass, isGuruPengampu, isAdminRole, view]);
 
-  useEffect(() => { try { localStorage.setItem(NAV_STORAGE_KEY, currentModule); } catch { /* ignore */ } }, [currentModule]);
-  useEffect(() => { try { localStorage.setItem(VIEW_STORAGE_KEY, view); } catch { /* ignore */ } }, [view]);
+  useEffect(() => { try { localStorage.setItem(NAV_STORAGE_KEY, currentModule); } catch {} }, [currentModule]);
+  useEffect(() => { try { localStorage.setItem(VIEW_STORAGE_KEY, view); } catch {} }, [view]);
 
-  useEffect(() => {
-    if (user && sessionStorage.getItem('spppt-just-logged-in') === '1') setShowLoginConfirm(true);
-  }, [user]);
-
+  useEffect(() => { if (user && sessionStorage.getItem('spppt-just-logged-in') === '1') setShowLoginConfirm(true); }, [user]);
   useEffect(() => { viewInitRef.current = false; }, [user?.uid]);
 
   useEffect(() => {
-    if (!loading && user) {
-      if (view === 'in-class' && !activeClass) {
-        const timer = setTimeout(() => { setView('welcome'); }, 4000);
-        return () => clearTimeout(timer);
-      }
+    if (!loading && user && view === 'in-class' && !activeClass) {
+      const timer = setTimeout(() => setView('welcome'), 4000);
+      return () => clearTimeout(timer);
     }
   }, [view, activeClass, loading, user]);
 
   useEffect(() => {
     if (!user || loading) return;
     if (viewInitRef.current) return;
-
     const isGuruOrAdmin = isGuruPengampu || isAdminRole;
     let savedView: 'welcome' | 'in-class' = 'welcome';
-    try {
-      const s = localStorage.getItem(VIEW_STORAGE_KEY);
-      if (s === 'in-class' || s === 'welcome') savedView = s;
-    } catch { /* ignore */ }
-
-    if (savedView === 'in-class') {
-      if (activeClass) {
-        setView('in-class');
-        viewInitRef.current = true;
-      }
-    } else {
-      setView('welcome');
-      viewInitRef.current = true;
-    }
+    try { const s = localStorage.getItem(VIEW_STORAGE_KEY); if (s === 'in-class' || s === 'welcome') savedView = s; } catch {}
+    if (savedView === 'in-class' && activeClass) { setView('in-class'); viewInitRef.current = true; } 
+    else { setView('welcome'); viewInitRef.current = true; }
   }, [user?.uid, isGuruPengampu, isAdminRole, activeClass, loading]);
 
-  // ✅ FIX #5: reminder interval 30 menit
   useEffect(() => {
     if (!user || !activeClass) return;
-
-    const run = () => {
-      import('./utils/reminder')
-        .then(({ runAllReminders }) => {
-          runAllReminders(activeClass.id).catch(err => console.warn('Reminder error:', err));
-        })
-        .catch(err => console.warn('Reminder import error:', err));
-    };
-
+    const run = () => { import('./utils/reminder').then(({ runAllReminders }) => runAllReminders(activeClass.id).catch(console.warn)).catch(console.warn); };
     const initialTimer = setTimeout(run, 3000);
     const interval = setInterval(run, 30 * 60 * 1000);
-
-    return () => {
-      clearTimeout(initialTimer);
-      clearInterval(interval);
-    };
+    return () => { clearTimeout(initialTimer); clearInterval(interval); };
   }, [user?.uid, activeClass?.id]);
 
   const handleNavigate = useCallback((target: string) => {
     const st = stateRef.current;
     const needsClass = IN_CLASS_MODULES.includes(target);
     const isWelcomeOnly = WELCOME_MODULES.includes(target);
-
     if (needsClass && !st.activeClass) { setView('welcome'); setCurrentModule(target); return; }
     if (needsClass && st.activeClass) { setView('in-class'); setCurrentModule(target); return; }
     if (isWelcomeOnly) { setCurrentModule(target); return; }
@@ -227,10 +200,7 @@ const MainLayout: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    const handler = (e: Event) => {
-      const detail = (e as CustomEvent).detail;
-      if (detail?.module) handleNavigate(detail.module);
-    };
+    const handler = (e: Event) => { const detail = (e as CustomEvent).detail; if (detail?.module) handleNavigate(detail.module); };
     window.addEventListener('spppt-navigate', handler);
     return () => window.removeEventListener('spppt-navigate', handler);
   }, [handleNavigate]);
@@ -240,10 +210,7 @@ const MainLayout: React.FC = () => {
 
   if (loading) return <LoadingScreen text="Memuat SP-PPT..." />;
   if (!user) return <LoginModal />;
-
-  if (view === 'in-class' && !activeClass) {
-    return <LoadingScreen text="Menyiapkan Kelas Anda..." />;
-  }
+  if (view === 'in-class' && !activeClass) return <LoadingScreen text="Menyiapkan Kelas Anda..." />;
 
   const handleLoginConfirmYes = () => { try { sessionStorage.removeItem('spppt-just-logged-in'); } catch {} setShowLoginConfirm(false); };
   const handleLoginConfirmNo = async () => { try { sessionStorage.removeItem('spppt-just-logged-in'); } catch {} setShowLoginConfirm(false); await logout(); };
@@ -251,6 +218,7 @@ const MainLayout: React.FC = () => {
   if (isAdminRole) {
     return (
       <>
+        <QueueIndicator /> {/* ✅ INDIKATOR ANTRIAN */}
         <div className="min-h-screen bg-slate-50 dark:bg-transparent flex flex-col antialiased pb-16 lg:pb-0">
           <Navbar onToggleSidebar={() => setIsSidebarOpen(!isSidebarOpen)} onNavigate={handleNavigate} />
           <div className="flex-1 flex max-w-7xl w-full mx-auto">
@@ -338,6 +306,7 @@ const MainLayout: React.FC = () => {
 
   return (
     <>
+      <QueueIndicator /> {/* ✅ INDIKATOR ANTRIAN */}
       <div className="min-h-screen bg-slate-50 dark:bg-transparent flex flex-col antialiased pb-16 lg:pb-0">
         <Navbar onToggleSidebar={() => setIsSidebarOpen(!isSidebarOpen)} onNavigate={handleNavigate} view="in-class" onExitClass={handleExitClass} />
         <div className="flex-1 flex max-w-7xl w-full mx-auto">
@@ -364,21 +333,11 @@ const MainLayout: React.FC = () => {
         </div>
 
         <div className="fixed bottom-0 left-0 right-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200/80 px-2 py-1.5 flex items-center justify-around lg:hidden shadow-lg print:hidden">
-          <button onClick={() => handleNavigate('dashboard')} className={`flex flex-col items-center p-1 rounded-xl transition ${currentModule === 'dashboard' ? 'text-amber-600 font-bold' : 'text-slate-500'}`}>
-            <Home className="w-5 h-5" /><span className="text-[10px] mt-0.5">Beranda</span>
-          </button>
-          <button onClick={() => handleNavigate('informasi')} className={`flex flex-col items-center p-1 rounded-xl transition ${currentModule === 'informasi' ? 'text-amber-600 font-bold' : 'text-slate-500'}`}>
-            <Megaphone className="w-5 h-5" /><span className="text-[10px] mt-0.5">Info</span>
-          </button>
-          <button onClick={() => handleNavigate('notifikasi')} className={`flex flex-col items-center p-1 rounded-xl transition ${currentModule === 'notifikasi' ? 'text-amber-600 font-bold' : 'text-slate-500'}`}>
-            <Bell className="w-5 h-5" /><span className="text-[10px] mt-0.5">Notif</span>
-          </button>
-          <button onClick={() => handleNavigate('kas')} className={`flex flex-col items-center p-1 rounded-xl transition ${currentModule === 'kas' ? 'text-amber-600 font-bold' : 'text-slate-500'}`}>
-            <Wallet className="w-5 h-5" /><span className="text-[10px] mt-0.5">Kas</span>
-          </button>
-          <button onClick={() => handleNavigate('tugas')} className={`flex flex-col items-center p-1 rounded-xl transition ${currentModule === 'tugas' ? 'text-amber-600 font-bold' : 'text-slate-500'}`}>
-            <CheckSquare className="w-5 h-5" /><span className="text-[10px] mt-0.5">Tugas</span>
-          </button>
+          <button onClick={() => handleNavigate('dashboard')} className={`flex flex-col items-center p-1 rounded-xl transition ${currentModule === 'dashboard' ? 'text-amber-600 font-bold' : 'text-slate-500'}`}><Home className="w-5 h-5" /><span className="text-[10px] mt-0.5">Beranda</span></button>
+          <button onClick={() => handleNavigate('informasi')} className={`flex flex-col items-center p-1 rounded-xl transition ${currentModule === 'informasi' ? 'text-amber-600 font-bold' : 'text-slate-500'}`}><Megaphone className="w-5 h-5" /><span className="text-[10px] mt-0.5">Info</span></button>
+          <button onClick={() => handleNavigate('notifikasi')} className={`flex flex-col items-center p-1 rounded-xl transition ${currentModule === 'notifikasi' ? 'text-amber-600 font-bold' : 'text-slate-500'}`}><Bell className="w-5 h-5" /><span className="text-[10px] mt-0.5">Notif</span></button>
+          <button onClick={() => handleNavigate('kas')} className={`flex flex-col items-center p-1 rounded-xl transition ${currentModule === 'kas' ? 'text-amber-600 font-bold' : 'text-slate-500'}`}><Wallet className="w-5 h-5" /><span className="text-[10px] mt-0.5">Kas</span></button>
+          <button onClick={() => handleNavigate('tugas')} className={`flex flex-col items-center p-1 rounded-xl transition ${currentModule === 'tugas' ? 'text-amber-600 font-bold' : 'text-slate-500'}`}><CheckSquare className="w-5 h-5" /><span className="text-[10px] mt-0.5">Tugas</span></button>
         </div>
       </div>
       {showLoginConfirm && user && <LoginConfirmModal user={user} onYes={handleLoginConfirmYes} onNo={handleLoginConfirmNo} />}

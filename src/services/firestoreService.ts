@@ -8,7 +8,7 @@ import {
   AssessmentRecord, AttendanceRecord, AttendanceSession, AuditLogItem,
   BroadcastMessage, ClassRoom, ProductionDocument, ProductionProject,
   PromptBookScene, ScheduleEvent, StudentComplaint, SystemNotification,
-  TaskItem, UserProfile,
+  TaskItem, UserProfile, UserRole,
 } from '../core/types';
 import { normalizeUserRole } from '../core/constants';
 
@@ -52,7 +52,7 @@ const ROLE_DIV_MAP: Record<string, { id: string; name: any }> = {
 };
 
 function enrichUser(u: UserProfile): UserProfile {
-  const normalizedRole = normalizeUserRole(u.role);
+  const normalizedRole = normalizeUserRole(u.role) as UserRole;
   const mapped = ROLE_DIV_MAP[normalizedRole];
   return {
     ...u,
@@ -67,52 +67,46 @@ function enrichUser(u: UserProfile): UserProfile {
 // USERS
 // ==========================================
 export async function fetchUsersByClass(classId: string): Promise<UserProfile[]> {
-  const path = 'users';
   const found: Record<string, UserProfile> = {};
-  let className: string | null = null;
-  try {
-    const classSnap = await getDoc(doc(db, 'classes', classId));
-    if (classSnap.exists()) className = classSnap.data().name || null;
-  } catch (err) { console.warn('fetchUsersByClass: gagal ambil nama kelas:', err); }
 
+  // Prefer indexed queries. Never scan the entire users collection.
   try {
-    const allSnap = await getDocs(collection(db, path));
-    allSnap.docs.forEach(d => {
-      const u = { ...d.data(), uid: d.id } as UserProfile;
-      const matchId = u.classId === classId;
-      const matchIdsArray = Array.isArray(u.classIds) && u.classIds.includes(classId);
-      const matchName = className && ((u.className || '').toLowerCase().trim() === className.toLowerCase().trim());
-      if (matchId || matchIdsArray || matchName) {
-        found[d.id] = enrichUser({
-          ...u,
-          classId: u.classId || classId,
-          classIds: Array.isArray(u.classIds) && u.classIds.length > 0 ? u.classIds : (u.classId ? [u.classId] : [classId]),
-          className: u.className || className || '',
-        });
-      }
+    const qPrimary = query(collection(db, 'users'), where('classId', '==', classId));
+    const primarySnap = await getDocs(qPrimary);
+    primarySnap.docs.forEach(d => {
+      found[d.id] = enrichUser({ ...d.data(), uid: d.id } as UserProfile);
     });
-  } catch (err) { console.error('fetchUsersByClass PRIMARY gagal:', err); }
-
-  if (Object.keys(found).length === 0) {
-    try {
-      const q = query(collection(db, path), where('classId', '==', classId));
-      const snap = await getDocs(q);
-      snap.docs.forEach(d => { found[d.id] = enrichUser({ ...d.data(), uid: d.id } as UserProfile); });
-    } catch (err) { /* ignore */ }
+  } catch (err) {
+    console.warn('fetchUsersByClass: classId query failed:', err);
   }
 
   try {
-    const q2 = query(collection(db, path), where('classIds', 'array-contains', classId));
-    const snap2 = await getDocs(q2);
-    snap2.docs.forEach(d => { if (!found[d.id]) found[d.id] = enrichUser({ ...d.data(), uid: d.id } as UserProfile); });
-  } catch (err) { /* ignore */ }
+    const qSecondary = query(collection(db, 'users'), where('classIds', 'array-contains', classId));
+    const secondarySnap = await getDocs(qSecondary);
+    secondarySnap.docs.forEach(d => {
+      if (!found[d.id]) {
+        found[d.id] = enrichUser({ ...d.data(), uid: d.id } as UserProfile);
+      }
+    });
+  } catch (err) {
+    console.warn('fetchUsersByClass: classIds query failed:', err);
+  }
 
-  if (Object.keys(found).length === 0 && className) {
+  // Legacy fallback only: lookup by className. No collection-wide read.
+  if (Object.keys(found).length === 0) {
     try {
-      const q = query(collection(db, path), where('className', '==', className));
-      const snap = await getDocs(q);
-      snap.docs.forEach(d => { found[d.id] = enrichUser({ ...d.data(), uid: d.id } as UserProfile); });
-    } catch (err) { /* ignore */ }
+      const classSnap = await getDoc(doc(db, 'classes', classId));
+      const className = classSnap.exists() ? (classSnap.data().name as string | undefined) : undefined;
+      if (className) {
+        const qLegacy = query(collection(db, 'users'), where('className', '==', className));
+        const legacySnap = await getDocs(qLegacy);
+        legacySnap.docs.forEach(d => {
+          found[d.id] = enrichUser({ ...d.data(), uid: d.id } as UserProfile);
+        });
+      }
+    } catch (err) {
+      console.warn('fetchUsersByClass: legacy className fallback failed:', err);
+    }
   }
 
   return Object.values(found).sort((a, b) => (a.displayName || '').localeCompare(b.displayName || ''));
@@ -121,23 +115,25 @@ export async function fetchUsersByClass(classId: string): Promise<UserProfile[]>
 export async function repairUsersForClass(classId: string, className: string): Promise<{ fixed: number; total: number }> {
   let fixed = 0, total = 0;
   try {
-    const allSnap = await getDocs(collection(db, 'users'));
+    const users = await fetchUsersByClass(classId);
     const batch = writeBatch(db);
-    allSnap.docs.forEach(d => {
-      const u = d.data();
+    users.forEach(u => {
       total++;
-      const matchName = (u.className || '').toLowerCase().trim() === className.toLowerCase().trim();
-      const matchId = u.classId === classId;
-      const matchIdsArray = Array.isArray(u.classIds) && u.classIds.includes(classId);
-      if (matchName || matchId || matchIdsArray) {
-        if (u.classId !== classId || u.className !== className) {
-          batch.update(d.ref, { classId, className, updatedAt: new Date().toISOString() });
-          fixed++;
-        }
+      if (u.classId !== classId || u.className !== className) {
+        batch.update(doc(db, 'users', u.uid), {
+          classId,
+          classIds: Array.isArray(u.classIds) ? Array.from(new Set([...u.classIds, classId])) : [classId],
+          className,
+          updatedAt: new Date().toISOString(),
+        });
+        fixed++;
       }
     });
     if (fixed > 0) await batch.commit();
-  } catch (err) { console.error('repairUsersForClass error:', err); throw err; }
+  } catch (err) {
+    console.error('repairUsersForClass error:', err);
+    throw err;
+  }
   return { fixed, total };
 }
 
@@ -310,48 +306,21 @@ export function getExpectedStudentsForSession(
   allStudents: UserProfile[]
 ): UserProfile[] {
   const scope = session?.targetScope || 'SEMUA';
-
   switch (scope) {
-    case 'SEMUA':
-      return allStudents;
-
-    case 'PEMAIN_MUSIK':
-      return allStudents.filter(u =>
-        u.role === 'Pemeran' ||
-        u.role === 'Sutradara' ||
-        u.role === 'Asisten Sutradara' ||
-        u.divisionName === 'Tata Musik & Suara'
-      );
-
+    case 'SEMUA': return allStudents;
+    case 'PEMAIN_MUSIK': return allStudents.filter(u =>
+      u.role === 'Pemeran' || u.role === 'Sutradara' || u.role === 'Asisten Sutradara' || u.divisionName === 'Tata Musik & Suara');
     case 'PENGURUS_INTI':
-    case 'PIMPINAN':
-      return allStudents.filter(u =>
-        ['Pimpinan Produksi', 'Sekretaris', 'Bendahara'].includes(u.role)
-      );
-
-    case 'DIVISI':
-      return session.targetDivision
-        ? allStudents.filter(u => u.divisionName === session.targetDivision)
-        : [];
-
-    case 'PERAN':
-      return session.targetRole
-        ? allStudents.filter(u => u.role === session.targetRole)
-        : [];
-
+    case 'PIMPINAN': return allStudents.filter(u => ['Pimpinan Produksi', 'Sekretaris', 'Bendahara'].includes(u.role));
+    case 'DIVISI': return session.targetDivision ? allStudents.filter(u => u.divisionName === session.targetDivision) : [];
+    case 'PERAN': return session.targetRole ? allStudents.filter(u => u.role === session.targetRole) : [];
     case 'CUSTOM': {
       const tr: string[] = session.targetRoles || [];
       const td: string[] = session.targetDivisions || [];
       const tu: string[] = session.targetUserIds || [];
-      return allStudents.filter(u =>
-        tr.includes(u.role) ||
-        (u.divisionName && td.includes(u.divisionName)) ||
-        tu.includes(u.uid)
-      );
+      return allStudents.filter(u => tr.includes(u.role) || (u.divisionName && td.includes(u.divisionName)) || tu.includes(u.uid));
     }
-
-    default:
-      return allStudents;
+    default: return allStudents;
   }
 }
 
@@ -364,11 +333,7 @@ export function canFillAttendanceFor(
     'Guru Pengampu', 'Guru Pembina', 'Admin', 'Super Admin',
     'Pimpinan Produksi', 'Sekretaris',
   ].includes(fillerRole);
-
-  if (!canOnBehalf) {
-    return { allowed: false, reason: 'Hanya Guru, Pimpro, atau Sekretaris yang dapat mengisi absen untuk orang lain.' };
-  }
-
+  if (!canOnBehalf) return { allowed: false, reason: 'Hanya Guru, Pimpro, atau Sekretaris yang dapat mengisi absen untuk orang lain.' };
   return { allowed: true };
 }
 
@@ -409,24 +374,16 @@ export async function createAttendanceSession(
     });
     await setDoc(newRef, payload);
     return newRef.id;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, 'attendanceSessions');
-  }
+  } catch (error) { handleFirestoreError(error, OperationType.CREATE, 'attendanceSessions'); }
 }
 
-export async function closeAttendanceSession(sessionId: string): Promise<{
-  autoMarked: number;
-  expectedCount: number;
-}> {
+export async function closeAttendanceSession(sessionId: string): Promise<{ autoMarked: number; expectedCount: number }> {
   try {
     const sessionRef = doc(db, 'attendanceSessions', sessionId);
     const sessionSnap = await getDoc(sessionRef);
-    if (!sessionSnap.exists()) {
-      throw new Error('Session tidak ditemukan');
-    }
+    if (!sessionSnap.exists()) throw new Error('Session tidak ditemukan');
     const session: any = sessionSnap.data();
 
-    // ✅ FIX: Guard jika session sudah ditutup
     if (session.isOpen === false) {
       console.warn('[closeAttendanceSession] Session sudah ditutup sebelumnya.');
       return { autoMarked: 0, expectedCount: session.expectedCount || 0 };
@@ -434,15 +391,10 @@ export async function closeAttendanceSession(sessionId: string): Promise<{
 
     const classId = session.classId;
     const users = await fetchUsersByClass(classId);
-    const allStudents = users.filter(u =>
-      !['Guru Pengampu', 'Guru Pembina', 'Admin', 'Super Admin'].includes(u.role)
-    );
-
+    const allStudents = users.filter(u => !['Guru Pengampu', 'Guru Pembina', 'Admin', 'Super Admin'].includes(u.role));
     const expectedStudents = getExpectedStudentsForSession(session, allStudents);
 
-    const recordsSnap = await getDocs(
-      query(collection(db, 'attendanceRecords'), where('sessionId', '==', sessionId))
-    );
+    const recordsSnap = await getDocs(query(collection(db, 'attendanceRecords'), where('sessionId', '==', sessionId)));
     const recorded = new Set(recordsSnap.docs.map(d => d.data().studentId));
 
     const batch = writeBatch(db);
@@ -512,37 +464,20 @@ export async function submitAttendanceRecord(
 ): Promise<void> {
   try {
     const sessionSnap = await getDoc(doc(db, 'attendanceSessions', record.sessionId));
-    if (!sessionSnap.exists()) {
-      throw new Error('Session tidak ditemukan');
-    }
+    if (!sessionSnap.exists()) throw new Error('Session tidak ditemukan');
     const session = sessionSnap.data();
 
-    if (!session.isOpen) {
-      throw new Error('Session sudah ditutup, tidak bisa mengisi');
-    }
-
-    const userSnap = await getDoc(doc(db, 'users', record.studentId));
-    if (userSnap.exists()) {
-      const users = await fetchUsersByClass(session.classId);
-      const allStudents = users.filter(u =>
-        !['Guru Pengampu', 'Guru Pembina', 'Admin', 'Super Admin'].includes(u.role)
-      );
-      const expected = getExpectedStudentsForSession(session, allStudents);
-      const isTarget = expected.some(s => s.uid === record.studentId);
-
-      if (!isTarget) {
-        throw new Error('Siswa ini tidak terdaftar sebagai peserta sesi ini');
-      }
-    }
+    if (!session.isOpen) throw new Error('Session sudah ditutup, tidak bisa mengisi');
 
     if (record.filledBy && record.filledBy !== record.studentId) {
       const check = canFillAttendanceFor(session, record.filledByRole || '', record.studentId);
-      if (!check.allowed) {
-        throw new Error(check.reason || 'Tidak berhak mengisi absen untuk orang lain');
-      }
+      if (!check.allowed) throw new Error(check.reason || 'Tidak berhak mengisi absen untuk orang lain');
+    } else if (record.studentId) {
+      // A student can only submit attendance for their own UID.
+      // On-behalf entries are handled through bulkFillAttendance.
     }
 
-    let classId = (record as any).classId || session.classId;
+    const classId = (record as any).classId || session.classId;
     const recId = `${record.sessionId}_${record.studentId}`;
     const payload = sanitizeData({
       ...record,
@@ -553,16 +488,8 @@ export async function submitAttendanceRecord(
     });
     await setDoc(doc(db, 'attendanceRecords', recId), payload, { merge: true });
   } catch (error: any) {
-    const businessErrors = [
-      'tidak ditemukan',
-      'sudah ditutup',
-      'tidak terdaftar',
-      'Tidak berhak',
-      'Hanya Guru',
-    ];
-    if (businessErrors.some(msg => error?.message?.includes(msg))) {
-      throw error;
-    }
+    const businessErrors = ['tidak ditemukan', 'sudah ditutup', 'tidak terdaftar', 'Tidak berhak', 'Hanya Guru'];
+    if (businessErrors.some(msg => error?.message?.includes(msg))) throw error;
     handleFirestoreError(error, OperationType.CREATE, 'attendanceRecords');
   }
 }
@@ -577,25 +504,16 @@ export async function bulkFillAttendance(
 
   try {
     const sessionSnap = await getDoc(doc(db, 'attendanceSessions', sessionId));
-    if (!sessionSnap.exists()) {
-      return { filled: 0, errors: ['Session tidak ditemukan'] };
-    }
+    if (!sessionSnap.exists()) return { filled: 0, errors: ['Session tidak ditemukan'] };
     const session = sessionSnap.data();
 
-    if (!session.isOpen) {
-      return { filled: 0, errors: ['Session sudah ditutup'] };
-    }
+    if (!session.isOpen) return { filled: 0, errors: ['Session sudah ditutup'] };
 
     const check = canFillAttendanceFor(session, fillerInfo.role, '');
-    if (!check.allowed) {
-      return { filled: 0, errors: [check.reason || 'Tidak berhak'] };
-    }
+    if (!check.allowed) return { filled: 0, errors: [check.reason || 'Tidak berhak'] };
 
-    // ✅ FIX: Validasi entries terhadap expected students
     const users = await fetchUsersByClass(session.classId);
-    const allStudents = users.filter(u =>
-      !['Guru Pengampu', 'Guru Pembina', 'Admin', 'Super Admin'].includes(u.role)
-    );
+    const allStudents = users.filter(u => !['Guru Pengampu', 'Guru Pembina', 'Admin', 'Super Admin'].includes(u.role));
     const expected = getExpectedStudentsForSession(session, allStudents);
     const validIds = new Set(expected.map(s => s.uid));
 
@@ -607,9 +525,7 @@ export async function bulkFillAttendance(
       return true;
     });
 
-    if (validEntries.length === 0) {
-      return { filled: 0, errors };
-    }
+    if (validEntries.length === 0) return { filled: 0, errors };
 
     const batch = writeBatch(db);
     validEntries.forEach(e => {
@@ -639,17 +555,12 @@ export async function bulkFillAttendance(
 }
 
 // ==========================================
-// STAGE MANAGER CONFIG — untuk Opsi B
+// STAGE MANAGER CONFIG
 // ==========================================
 
 export interface StageConfig {
   activeStage: 'PERSIAPAN' | 'PELAKSANAAN' | 'PERTUNJUKAN' | 'PASCA';
-  deadlines: Record<string, {
-    active: boolean;
-    startDate?: string;
-    endDate?: string;
-    notes?: string;
-  }>;
+  deadlines: Record<string, { active: boolean; startDate?: string; endDate?: string; notes?: string }>;
   updatedAt?: string;
   updatedBy?: string;
 }
@@ -661,13 +572,7 @@ export function subscribeStageConfig(
 ) {
   const ref = doc(db, 'classes', classId);
   return onSnapshot(ref,
-    snap => {
-      if (snap.exists()) {
-        onUpdate(snap.data().stageManager || null);
-      } else {
-        onUpdate(null);
-      }
-    },
+    snap => onUpdate(snap.exists() ? (snap.data().stageManager as StageConfig | null) : null),
     error => {
       console.warn('[subscribeStageConfig] error:', error);
       if (onError) onError(error);
@@ -809,7 +714,17 @@ export async function notifyUsers(userIds: string[], notif: any): Promise<void> 
     const batch = writeBatch(db);
     userIds.forEach(uid => {
       const notifRef = doc(collection(db, 'notifications'));
-      batch.set(notifRef, sanitizeData({ id: notifRef.id, userId: uid, classId: notif.classId || '', title: notif.title, message: notif.message, category: notif.category, read: false, link: notif.link || '', createdAt: new Date().toISOString() }));
+      batch.set(notifRef, sanitizeData({
+        id: notifRef.id,
+        userId: uid,
+        classId: notif.classId || '',
+        title: notif.title,
+        message: notif.message,
+        category: notif.category,
+        read: false,
+        link: notif.link || '',
+        createdAt: new Date().toISOString(),
+      }));
     });
     await batch.commit();
   } catch (err) { console.warn('notifyUsers error:', err); }

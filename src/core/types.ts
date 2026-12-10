@@ -18,6 +18,10 @@ export type UserRole =
   | 'Anggota Tata Busana'
   | 'Anggota Tata Musik'
   | 'Pemeran'
+  | 'Pemain'
+  | 'Guru Pembina'
+  | 'Koordinator Publikasi & Dokumentasi'
+  | 'Koordinator Tata Suara & Musik'
   | 'Admin'
   | 'Super Admin';
 
@@ -39,7 +43,8 @@ export type TaskStatus =
   | 'SUBMITTED'
   | 'REVISION'
   | 'APPROVED'
-  | 'OVERDUE';
+  | 'OVERDUE'
+  | 'CANCELLED';
 
 export type TaskPriority = 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
 
@@ -200,7 +205,7 @@ export interface ScheduleEvent {
   location: string;
   participants: string;
   divisionId?: string;
-  divisionName?: DivisionType;
+  divisionName?: DivisionType | '';
   pic: string;
   description?: string;
   createdBy: string;
@@ -258,7 +263,7 @@ export interface StudentComplaint {
   isAnonymous: boolean;
   title: string;
   description: string;
-  category: 'Akademik' | 'Teknis' | 'Sosial' | 'Keamanan' | 'Bullying' | 'Lainnya';
+  category: 'Akademik' | 'Teknis' | 'Sosial' | 'Keamanan' | 'Bullying' | 'Pelecehan' | 'Lainnya';
   status: 'OPEN' | 'IN_PROGRESS' | 'RESOLVED' | 'CLOSED';
   teacherResponse?: string;
   respondedBy?: string;

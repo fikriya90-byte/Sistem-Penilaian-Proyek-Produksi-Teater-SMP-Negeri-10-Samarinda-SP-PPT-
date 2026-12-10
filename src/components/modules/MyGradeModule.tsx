@@ -141,7 +141,7 @@ export const MyGradeModule: React.FC = () => {
     const q = query(collection(db, 'users'), where('classId', '==', activeClass.id));
     const unsub = onSnapshot(q, snap => {
       const users = snap.docs.map(d => {
-        const raw = { ...d.data(), uid: d.id };
+        const raw: any = { ...d.data(), uid: d.id };
         return { ...raw, role: normalizeUserRole(raw.role) };
       });
       setClassmates(users);

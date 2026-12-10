@@ -16,7 +16,7 @@ import {
 import { db } from '../../core/firebase';
 import { resolveNotificationLink, isValidModuleForRole } from '../../utils/notificationRoutes';
 
-type FilterType = 'ALL' | 'UNREAD' | 'Tugas' | 'Reminder' | 'Pengumuman' | 'Nilai' | 'Urgent' | 'Sistem' | 'Keuangan';
+type FilterType = 'ALL' | 'UNREAD' | 'Tugas' | 'Reminder' | 'Pengumuman' | 'Nilai' | 'Urgent' | 'Sistem' | 'Keuangan' | 'Feedback';
 
 // ============================================================
 // FILTER KATA KASAR / MAKIAN
