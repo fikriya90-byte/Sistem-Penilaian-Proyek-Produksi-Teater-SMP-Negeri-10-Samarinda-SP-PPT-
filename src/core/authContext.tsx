@@ -351,10 +351,30 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     try {
       const cleanEmail = data.email.trim().toLowerCase();
-      const res = await createUserWithEmailAndPassword(auth, cleanEmail, data.pass);
+      let res: any;
+      let resumed = false;
       try {
-        await updateProfile(res.user, { displayName: data.displayName.trim() });
-      } catch (_) { /* non-fatal */ }
+        res = await createUserWithEmailAndPassword(auth, cleanEmail, data.pass);
+      } catch (createErr: any) {
+        if (createErr?.code !== 'auth/email-already-in-use') throw createErr;
+        // Akun login sudah ada (mungkin pendaftaran sebelumnya terputus). Coba masuk dengan kata sandi ini.
+        try {
+          res = await signInWithEmailAndPassword(auth, cleanEmail, data.pass);
+        } catch (_) {
+          throw createErr; // kata sandi tidak cocok: tetap tampil 'Email sudah terdaftar'
+        }
+        const existingProfile = await getDoc(doc(db, 'users', res.user.uid)).catch(() => null);
+        if (existingProfile && existingProfile.exists()) {
+          await signOut(auth);
+          return { success: false, message: 'Akun ini sudah terdaftar. Silakan login.' };
+        }
+        resumed = true; // akun login ada, profil belum: lanjutkan membuat profil
+      }
+      if (!resumed) {
+        try {
+          await updateProfile(res.user, { displayName: data.displayName.trim() });
+        } catch (_) { /* non-fatal */ }
+      }
 
       const division = isTeacherReg ? null : getDivisionFromRole(data.role || 'Pemeran');
 
@@ -377,7 +397,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         await qSetDoc(doc(db, 'users', res.user.uid), newProfile);
       } catch (profileErr) {
         // Profil gagal ditulis: hapus akun login yang baru dibuat agar email tidak tersangkut.
-        try { await deleteUser(res.user); } catch (_) { /* abaikan */ }
+        if (!resumed) { try { await deleteUser(res.user); } catch (_) { /* abaikan */ } }
         throw profileErr;
       }
 
