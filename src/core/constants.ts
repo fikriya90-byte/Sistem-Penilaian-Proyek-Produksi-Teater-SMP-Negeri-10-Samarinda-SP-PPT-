@@ -1,6 +1,6 @@
 // src/core/constants.ts
 
-// ✅ EXPORT PALING PENTING (Jangan sampai terhapus)
+// ✅ BARIS PALING PENTING UNTUK MEMPERBAIKI ERROR BUILD
 export const TEACHER_INVITE_CODE = 'SPPPT-GURU-2025!';
 
 import { AssessorCategory, DivisionType, ProductionStage, UserRole } from './types';
@@ -28,7 +28,6 @@ export const COLOR_PALETTE = {
   dark: '#1A1A1A',
 };
 
-// ─── TAHAPAN & BOBOT KOMPONEN ───
 export const STAGES: { id: ProductionStage; name: string; defaultWeight: number; color: string }[] = [
   { id: 'PERSIAPAN', name: 'Tahap 1: Persiapan', defaultWeight: 15, color: 'border-amber-500 text-amber-600 bg-amber-50' },
   { id: 'PELAKSANAAN', name: 'Tahap 2: Pelaksanaan', defaultWeight: 20, color: 'border-blue-500 text-blue-600 bg-blue-50' },
@@ -56,7 +55,6 @@ export function normalizeUserRole(role: string | undefined | null): string {
   return role;
 }
 
-// ─── INDIKATOR PENILAIAN PER TAHAP ───
 export const INDICATORS: Record<string, Record<string, { id: string, text: string }[]>> = {
   PERSIAPAN: {
     'Pimpinan Produksi': [ { id: 'p1', text: 'Rencana produksi tersusun jelas' }, { id: 'p2', text: 'Tugas tiap divisi disertai tenggat' }, { id: 'p3', text: 'Penanggung jawab tiap tugas ditetapkan' } ],
@@ -256,4 +254,4 @@ export function getCriteriaForRole(role: string | undefined | null) {
   return normalizeUserRole(role) === 'Pemeran' ? PEMERAN_CRITERIA : GENERAL_CRITERIA;
 }
 
-export const ACTOR_CRITERIA = PEMERAN_CRITERIA; 
+export const ACTOR_CRITERIA = PEMERAN_CRITERIA;
