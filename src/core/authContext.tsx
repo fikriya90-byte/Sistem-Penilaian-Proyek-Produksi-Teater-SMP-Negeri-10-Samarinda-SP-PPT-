@@ -11,6 +11,17 @@ import { doc, increment, getDoc } from 'firebase/firestore';
 import { qSetDoc, qUpdateDoc } from './firestoreQueue'; 
 import { TEACHER_INVITE_CODE, getDivisionFromRole, normalizeUserRole, getAssessmentMatrix } from './constants';
 
+// Profil terakhir dari cache lokal, berapa pun umurnya (dipakai saat server tidak bisa dihubungi).
+function readAnyProfileCache(uid: string): UserProfile | null {
+  try {
+    const raw = localStorage.getItem(`spppt-profile-cache-${uid}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    delete parsed._cachedAt;
+    return parsed as UserProfile;
+  } catch { return null; }
+}
+
 interface AuthContextType {
   user: UserProfile | null;
   loading: boolean;
@@ -100,7 +111,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (fbUser) {
         const cacheKey = `spppt-profile-cache-${fbUser.uid}`;
         const cachedProfileStr = localStorage.getItem(cacheKey);
-        let profile = null;
+        let profile: any = null;
+        let staleProfile: any = null;
+        let fetchFailed = false;
 
         // ✅ 1. CEK LOCALSTORAGE DULU (0 KUOTA)
         if (cachedProfileStr) {
@@ -109,6 +122,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             if (Date.now() - parsed._cachedAt < 24 * 60 * 60 * 1000) {
               profile = parsed;
               console.log('[Hemat Kuota] Profil dimuat dari LocalStorage');
+            } else {
+              staleProfile = parsed;
             }
           } catch (e) { /* ignore */ }
         }
@@ -123,6 +138,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             }
           } catch (err) {
             console.warn('Fetch profile error:', err);
+            // Server gagal (misalnya kuota habis): pakai cache lama, jangan logout siswa
+            if (staleProfile) profile = staleProfile;
+            else fetchFailed = true;
           }
         }
 
@@ -130,8 +148,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           const fixedProfile = await autoFillDivision(profile);
           if (isMounted) setUser(fixedProfile);
         } else {
-          console.warn('Profil tidak ditemukan untuk UID:', fbUser.uid);
-          try { await signOut(auth); } catch { /* ignore */ }
+          if (!fetchFailed) {
+            console.warn('Profil tidak ditemukan untuk UID:', fbUser.uid);
+            try { await signOut(auth); } catch { /* ignore */ }
+          }
           if (isMounted) {
             setUser(null);
             _setActiveClass(null);
@@ -239,12 +259,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const clean = email.trim().toLowerCase();
       const res = await signInWithEmailAndPassword(auth, clean, pass);
 
-      let profile = await fetchUserProfile(res.user.uid);
+      let profile: UserProfile | null = null;
+      let fetchFailed = false;
+      try {
+        profile = await fetchUserProfile(res.user.uid);
+      } catch (err) {
+        fetchFailed = true;
+        console.warn('Gagal memuat profil dari server, memakai cache lokal:', err);
+        profile = readAnyProfileCache(res.user.uid);
+      }
       if (!profile) {
         await signOut(auth);
         return {
           ok: false,
-          message: 'Profil tidak ditemukan. Silakan daftar ulang atau hubungi Guru/Admin.',
+          message: fetchFailed
+            ? 'Data server sedang sibuk. Silakan coba lagi beberapa saat lagi.'
+            : 'Profil tidak ditemukan. Silakan daftar ulang atau hubungi Guru/Admin.',
         };
       }
 
