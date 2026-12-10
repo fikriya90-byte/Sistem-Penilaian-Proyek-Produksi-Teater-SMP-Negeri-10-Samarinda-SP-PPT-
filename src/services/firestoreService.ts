@@ -158,11 +158,23 @@ export async function updateUserProfile(uid: string, data: Partial<UserProfile>)
   } catch (error) { handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`); }
 }
 
+const CLASSES_CACHE_KEY = 'spppt-classes-cache';
+
 export async function fetchClasses(): Promise<ClassRoom[]> {
   try {
     const snap = await getDocs(collection(db, 'classes'));
-    return snap.docs.map(d => ({ ...d.data(), id: d.id } as ClassRoom)).sort((a, b) => (a.name || '').localeCompare(b.name || ''));
-  } catch (error) { handleFirestoreError(error, OperationType.LIST, 'classes'); }
+    const list = snap.docs.map(d => ({ ...d.data(), id: d.id } as ClassRoom)).sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+    try { localStorage.setItem(CLASSES_CACHE_KEY, JSON.stringify(list)); } catch { /* penyimpanan penuh/diblokir: abaikan */ }
+    return list;
+  } catch (error) {
+    // Kuota habis atau tidak ada koneksi: pakai daftar kelas terakhir yang berhasil dibaca.
+    try {
+      const cached = localStorage.getItem(CLASSES_CACHE_KEY);
+      if (cached) return JSON.parse(cached) as ClassRoom[];
+    } catch { /* abaikan */ }
+    handleFirestoreError(error, OperationType.LIST, 'classes');
+    return [];
+  }
 }
 
 // ==========================================

@@ -148,3 +148,15 @@ export async function fetchSheetConfig(classId: string): Promise<{ stageDeadline
   if (!json.ok) throw new Error(json.error);
   return json.config;
 }
+
+/** Cek kode kelas untuk pendaftaran siswa (tanpa login). Mengembalikan kelas atau null. */
+export async function lookupClassByCodePublic(code: string): Promise<{ id: string; name: string; code: string } | null> {
+  if (!SHEET_URL || !code || !code.trim()) return null;
+  try {
+    const res = await fetch(SHEET_URL + '?action=classByCode&code=' + encodeURIComponent(code.trim()));
+    const json = await res.json();
+    return json.ok ? (json.class as any) : null;
+  } catch {
+    return null;
+  }
+}

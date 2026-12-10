@@ -10,6 +10,7 @@ import { fetchClasses, fetchUserProfile, recordAuditLog, notifyTeachers } from '
 import { doc, increment, getDoc } from 'firebase/firestore';
 import { qSetDoc, qUpdateDoc } from './firestoreQueue'; 
 import { TEACHER_INVITE_CODE, getDivisionFromRole, normalizeUserRole, getAssessmentMatrix } from './constants';
+import { lookupClassByCodePublic } from './sheetBackup';
 
 // Profil terakhir dari cache lokal, berapa pun umurnya (dipakai saat server tidak bisa dihubungi).
 function readAnyProfileCache(uid: string): UserProfile | null {
@@ -344,6 +345,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       validClass = validClasses[0];
     } else {
       validClass = classes.find(c => c.code.toLowerCase() === data.classCode.trim().toLowerCase());
+      if (!validClass) {
+        // Belum login: daftar kelas tidak bisa dibaca dari Firestore, jadi cek kode lewat Apps Script.
+        validClass = ((await lookupClassByCodePublic(data.classCode)) as any) || undefined;
+      }
       if (!validClass) {
         return { success: false, message: 'Kode Kelas tidak valid.' };
       }

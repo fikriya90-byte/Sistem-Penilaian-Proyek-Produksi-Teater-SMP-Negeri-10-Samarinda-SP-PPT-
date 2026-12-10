@@ -6,6 +6,7 @@ import {
   Layers, Calendar, Info, Sigma, Eye, User as UserIcon,
 } from 'lucide-react';
 import { useAuth } from '../../core/authContext';
+import { subscribeSheetAssessments, mergeAssessments } from '../../core/sheetBackup';
 import { useToast } from '../common/Toast';
 import {
   STAGES, getPredikat, SCORE_SCALE, getAssessorWeights,
@@ -195,7 +196,10 @@ export const GradeRecapModule: React.FC = () => {
   const isStudent = !isStaff;
 
   const [users, setUsers] = useState<UserProfile[]>([]);
-  const [assessments, setAssessments] = useState<AssessmentRecord[]>([]);
+  const [assessmentsFs, setAssessments] = useState<AssessmentRecord[]>([]);
+  const [sheetRows, setSheetRows] = useState<AssessmentRecord[]>([]);
+  // Rekap memakai data Firestore + data cadangan dari Sheet (digabung per ID, yang terbaru dipakai).
+  const assessments = useMemo(() => mergeAssessments(assessmentsFs as any[], sheetRows as any[]) as AssessmentRecord[], [assessmentsFs, sheetRows]);
   const [sessions, setSessions] = useState<AttendanceSession[]>([]);
   const [attRecords, setAttRecords] = useState<AttendanceRecord[]>([]);
   const [deadlines, setDeadlines] = useState<any[]>([]);
@@ -224,13 +228,14 @@ export const GradeRecapModule: React.FC = () => {
     });
 
     const u1 = subscribeAssessments(activeClass.id, setAssessments);
+    const uSheet = subscribeSheetAssessments(activeClass.id, rows => setSheetRows(rows as any), () => { /* Sheet belum diisi: abaikan */ });
     const u2 = subscribeAttendanceSessions(activeClass.id, setSessions);
     const u3 = subscribeAllAttendanceRecords(activeClass.id, setAttRecords);
     const u4 = subscribeDeadlinesByClass(activeClass.id, setDeadlines);
     const u5 = subscribeDeadlineSubmissionsByClass(activeClass.id, setSubmissions);
 
     const t = setTimeout(() => setLoading(false), 1500);
-    return () => { u1(); u2(); u3(); u4(); u5(); clearTimeout(t); };
+    return () => { u1(); uSheet(); u2(); u3(); u4(); u5(); clearTimeout(t); };
   }, [activeClass]);
 
   // ═══════════════════════════════════════════════════════
