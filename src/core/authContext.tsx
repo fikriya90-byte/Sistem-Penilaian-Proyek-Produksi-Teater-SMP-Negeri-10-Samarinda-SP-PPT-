@@ -529,7 +529,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
 };
 
-// PASTIKAN BAGIAN INI ADA DI PALING BAWAH FILE
+// ✅ PASTIKAN BAGIAN INI ADA DI PALING BAWAH FILE
 export const useAuth = () => {
   const context = useContext(AuthContext);
   if (!context) throw new Error('useAuth must be used within an AuthProvider');
