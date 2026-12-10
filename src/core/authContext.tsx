@@ -1,7 +1,7 @@
 // src/core/authContext.tsx
 import React, { createContext, useContext, useEffect, useState, useRef, useCallback } from 'react';
 import {
-  createUserWithEmailAndPassword, onAuthStateChanged, signInWithEmailAndPassword, signOut, updateProfile,
+  createUserWithEmailAndPassword, onAuthStateChanged, signInWithEmailAndPassword, signOut, updateProfile, deleteUser,
 } from 'firebase/auth';
 import { auth, db } from './firebase';
 import { checkAndSeedDatabase } from './seedData';
@@ -373,7 +373,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         updatedAt: new Date().toISOString(),
       };
       
-      await qSetDoc(doc(db, 'users', res.user.uid), newProfile);
+      try {
+        await qSetDoc(doc(db, 'users', res.user.uid), newProfile);
+      } catch (profileErr) {
+        // Profil gagal ditulis: hapus akun login yang baru dibuat agar email tidak tersangkut.
+        try { await deleteUser(res.user); } catch (_) { /* abaikan */ }
+        throw profileErr;
+      }
 
       if (isTeacherReg && teacherClassIds.length > 0) {
         for (const cid of teacherClassIds) {
