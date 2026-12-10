@@ -256,4 +256,4 @@ export function getCriteriaForRole(role: string | undefined | null) {
   return normalizeUserRole(role) === 'Pemeran' ? PEMERAN_CRITERIA : GENERAL_CRITERIA;
 }
 
-export const ACTOR_CRITERIA = PEMERAN_CRITERIA;
+export const ACTOR_CRITERIA = PEMERAN_CRITERIA; 
