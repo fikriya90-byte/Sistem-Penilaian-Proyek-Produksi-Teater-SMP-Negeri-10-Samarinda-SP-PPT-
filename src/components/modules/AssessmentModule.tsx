@@ -53,6 +53,7 @@ export const AssessmentModule: React.FC = () => {
   const [assessments, setAssessments] = useState<AssessmentRecord[]>([]);
   const [selectedStage, setSelectedStage] = useState<ProductionStage>('PELAKSANAAN');
   const [searchQuery, setSearchQuery] = useState('');
+  const [cfgError, setCfgError] = useState<string | null>(null);
   const [stageConfig, setStageConfig] = useState<any>(null);
   const [isLoading, setIsLoading] = useState(true);
 
@@ -96,8 +97,9 @@ export const AssessmentModule: React.FC = () => {
 
     const refConfig = doc(db, 'classes', activeClass.id, 'config', 'stageManager');
     const u1 = qOnSnapshot(refConfig, (snap: any) => {
+      setCfgError(null);
       if (snap.exists()) { const d = snap.data(); setStageConfig(d); if (d.currentStage) setSelectedStage(d.currentStage); }
-    });
+    }, (err: any) => setCfgError(String(err?.code || err?.message || err)));
 
     const qAssess = query(collection(db, 'assessments'), where('classId', '==', activeClass.id));
     const u2 = qOnSnapshot(qAssess, (snap: any) => {
@@ -262,6 +264,12 @@ export const AssessmentModule: React.FC = () => {
             <button onClick={() => window.location.reload()} className="px-3 py-2 rounded-xl bg-slate-100 text-slate-700 font-bold text-xs"><RefreshCw className="w-3.5 h-3.5" /></button>
           </div>
         </div>
+
+        {cfgError && (
+          <div className="mt-4 p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs">
+            Jadwal penilaian tidak bisa dibaca dari server ({cfgError}). Kirim pesan ini ke guru atau pengembang.
+          </div>
+        )}
 
         <div className="mt-4 space-y-2">
           <div className="flex items-center gap-2 flex-wrap">
