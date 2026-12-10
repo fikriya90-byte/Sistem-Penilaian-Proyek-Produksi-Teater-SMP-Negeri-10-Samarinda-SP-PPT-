@@ -609,6 +609,17 @@ export async function saveAssessmentWithBackup(
   }
 }
 
+/** Kirim salinan baris ke Google Sheet bila URL Apps Script terpasang (best-effort, tidak melempar error). */
+export async function backupRecordToSheetBestEffort(record: Row): Promise<boolean> {
+  if (!getSheetBackupUrl()) return false;
+  try {
+    await postToSheet(record);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Ambil penilaian satu kelas dari Sheet beserta info diagnostik lengkap. */
 export async function fetchSheetAssessmentsWithDiagnostics(
   classId: string,

@@ -3,19 +3,20 @@ import {
   BarChart3, Download, Printer, Search, Filter, Users, Award,
   TrendingUp, AlertTriangle, RefreshCw, CheckCircle, XCircle,
   Clock, Star, ChevronDown, ChevronRight, FileSpreadsheet, Target,
-  Layers, Calendar, Info, Sigma, Eye, User as UserIcon, Link2, Upload, CloudDownload, Settings, School,
+  Layers, Calendar, Info, Sigma, Eye, User as UserIcon, Link2, Upload, CloudDownload, Settings, School, Sparkles,
 } from 'lucide-react';
+import { doc, onSnapshot } from 'firebase/firestore';
+import { db } from '../../core/firebase';
 import { useAuth } from '../../core/authContext';
 import {
   subscribeSheetAssessments, mergeAssessments,
   fetchSheetAssessmentsWithDiagnostics, SheetDiagnosticsResult,
   getSheetBackupUrl, saveSheetBackupUrl, syncSheetRowsToFirestore,
-  inferAssessorCategory, loadSharedSheetBackupUrl, assessmentLogicalKey,
+  inferAssessorCategory, loadSharedSheetBackupUrl, assessmentLogicalKey, fetchSheetConfig,
 } from '../../core/sheetBackup';
 import { useToast } from '../common/Toast';
 import {
-  STAGES, getPredikat, SCORE_SCALE, getAssessorWeights,
-  normalizeUserRole, isPemeranRole, ASSESSMENT_MATRIX,
+  STAGES, normalizeUserRole,
 } from '../../core/constants';
 import {
   AssessmentRecord, UserProfile, AttendanceRecord, AttendanceSession,
@@ -27,6 +28,14 @@ import {
   subscribeDeadlineSubmissionsByClass,
 } from '../../services/firestoreService';
 import { exportMultiSheetXLSX } from '../../utils/exportXLSX';
+import {
+  computeStudentAccumulation,
+  extractGroupPerformanceScore,
+  isGroupPerformanceAssessment,
+  resolveAccumulationWeights,
+  StudentAccumulationSummary,
+} from '../../core/gradingEngine';
+import { AccumulationBreakdownCard } from '../common/AccumulationBreakdownCard';
 
 type AssessorCategory = 'GURU' | 'ATASAN' | 'REKAN' | 'BAWAHAN';
 
@@ -69,105 +78,14 @@ interface StageDetail {
 interface StudentRecap {
   user: UserProfile;
   perStage: Record<ProductionStage, StageDetail>;
+  summary: StudentAccumulationSummary;
+  groupPerformanceScore: number | null;
+  groupPerformanceContribution: number;
   accumulatedScore: number;
   finalPredikat: { predikat: 'A' | 'B' | 'C' | 'D' | 'E'; label: string; color: string };
   stagesWithData: number;
+  componentsWithData: number;
   totalWeightFilled: number;
-}
-
-function getMatrixCategoryForWeight(targetRole: string, assessorRole: string): string {
-  const t = normalizeUserRole(targetRole);
-  const a = normalizeUserRole(assessorRole);
-  if (a === 'Guru Pengampu' || a === 'Guru Pembina' || a === 'Admin' || a === 'Super Admin') return 'GURU';
-  const matrix = ASSESSMENT_MATRIX[t] || [];
-  for (const rel of matrix) {
-    if (rel.roles.includes(a)) return rel.category;
-  }
-  return '';
-}
-
-function computeStageScore(
-  assessments: AssessmentRecord[],
-  studentId: string,
-  stage: ProductionStage,
-  studentRole: string,
-  studentName?: string,
-  unmatchedUidFallback?: boolean
-): { score: number | null; categoryAvg: Record<AssessorCategory, number | null>; count: number } {
-  const normName = (studentName || '').trim().toLowerCase();
-  const recs = assessments.filter(a => {
-    if (a.stage !== stage) return false;
-    if (a.studentId === studentId) return true;
-    if (unmatchedUidFallback && normName && (a.studentName || '').trim().toLowerCase() === normName) return true;
-    return false;
-  });
-
-  const categoryAvg: Record<AssessorCategory, number | null> = {
-    GURU: null, ATASAN: null, REKAN: null, BAWAHAN: null,
-  };
-  if (recs.length === 0) return { score: null, categoryAvg, count: 0 };
-
-  const byCat: Record<AssessorCategory, number[]> = {
-    GURU: [], ATASAN: [], REKAN: [], BAWAHAN: [],
-  };
-  const byMatrixKey: Record<string, number[]> = {};
-
-  recs.forEach(r => {
-    const scoreNum = Number(r.totalScore);
-    if (!Number.isFinite(scoreNum)) return;
-    const cat = inferAssessorCategory(
-      (r as any).assessorCategory,
-      r.assessorRole || '',
-      r.studentRole || studentRole
-    );
-    if (byCat[cat]) byCat[cat].push(scoreNum);
-
-    const mKey = getMatrixCategoryForWeight(studentRole, r.assessorRole || '') || cat;
-    if (!byMatrixKey[mKey]) byMatrixKey[mKey] = [];
-    byMatrixKey[mKey].push(scoreNum);
-  });
-
-  (Object.keys(byCat) as AssessorCategory[]).forEach(cat => {
-    const arr = byCat[cat];
-    if (arr.length > 0) {
-      categoryAvg[cat] = Math.round((arr.reduce((s, v) => s + v, 0) / arr.length) * 10) / 10;
-    }
-  });
-
-  const w = getAssessorWeights(normalizeUserRole(studentRole));
-  let sum = 0, wSum = 0;
-  Object.entries(w).forEach(([key, weight]) => {
-    const arr = byMatrixKey[key];
-    if (arr && arr.length > 0 && weight > 0) {
-      const avg = arr.reduce((s, v) => s + v, 0) / arr.length;
-      sum += avg * weight;
-      wSum += weight;
-    }
-  });
-
-  if (wSum === 0) {
-    (Object.keys(categoryAvg) as AssessorCategory[]).forEach(cat => {
-      const avg = categoryAvg[cat];
-      const weight = w[cat as keyof typeof w];
-      if (avg !== null && weight > 0) { sum += avg * weight; wSum += weight; }
-    });
-  }
-
-  let finalStageScore: number | null = null;
-  if (wSum > 0) {
-    finalStageScore = Math.round((sum / wSum) * 10) / 10;
-  } else {
-    const allScores = recs.map(r => Number(r.totalScore)).filter(n => Number.isFinite(n));
-    if (allScores.length > 0) {
-      finalStageScore = Math.round((allScores.reduce((s, v) => s + v, 0) / allScores.length) * 10) / 10;
-    }
-  }
-
-  return {
-    score: finalStageScore,
-    categoryAvg,
-    count: recs.length,
-  };
 }
 
 function computeAttendanceForStage(
@@ -263,6 +181,8 @@ export const GradeRecapModule: React.FC = () => {
   const [attRecords, setAttRecords] = useState<AttendanceRecord[]>([]);
   const [deadlines, setDeadlines] = useState<any[]>([]);
   const [submissions, setSubmissions] = useState<any[]>([]);
+  const [stageConfig, setStageConfig] = useState<any>(null);
+  const [weightsConfig, setWeightsConfig] = useState<any>(null);
   const [loading, setLoading] = useState(true);
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -417,8 +337,29 @@ export const GradeRecapModule: React.FC = () => {
     const u4 = subscribeDeadlinesByClass(activeClass.id, setDeadlines);
     const u5 = subscribeDeadlineSubmissionsByClass(activeClass.id, setSubmissions);
 
+    let gotStageCfg = false;
+    const cfgFallbackTimer = setTimeout(() => {
+      if (gotStageCfg) return;
+      fetchSheetConfig(activeClass.id).then(cfg => {
+        if (!gotStageCfg && cfg) setStageConfig(cfg);
+      }).catch(() => {});
+    }, 3500);
+
+    const uStageCfg = onSnapshot(doc(db, 'classes', activeClass.id, 'config', 'stageManager'), snap => {
+      gotStageCfg = true;
+      setStageConfig(snap.exists() ? snap.data() : null);
+    });
+    const uWeightCfg = onSnapshot(doc(db, 'classes', activeClass.id, 'config', 'assessorWeights'), snap => {
+      setWeightsConfig(snap.exists() ? snap.data() : null);
+    });
+
     const t = setTimeout(() => setLoading(false), 1500);
-    return () => { u1(); uSheet(); u2(); u3(); u4(); u5(); clearTimeout(t); };
+    return () => {
+      u1(); uSheet(); u2(); u3(); u4(); u5();
+      uStageCfg(); uWeightCfg();
+      clearTimeout(cfgFallbackTimer);
+      clearTimeout(t);
+    };
   }, [activeClass]);
 
   const sheetOnlyPendingCount = useMemo(() => {
@@ -436,8 +377,18 @@ export const GradeRecapModule: React.FC = () => {
     return new Set([...counts.entries()].filter(([, c]) => c > 1).map(([n]) => n));
   }, [users]);
 
+  const accumulationWeights = useMemo(
+    () => resolveAccumulationWeights(weightsConfig),
+    [weightsConfig]
+  );
+
+  const groupPerformanceData = useMemo(
+    () => extractGroupPerformanceScore(stageConfig, assessments),
+    [stageConfig, assessments]
+  );
+
   // ═══════════════════════════════════════════════════════
-  // KOMPUTASI RECAP
+  // KOMPUTASI RECAP (5 KOMPONEN = 100%)
   // ═══════════════════════════════════════════════════════
   const recapData: StudentRecap[] = useMemo(() => {
     return users.map(u => {
@@ -448,62 +399,51 @@ export const GradeRecapModule: React.FC = () => {
         PASCA: createEmptyStageDetail(),
       };
 
-      const normName = (u.displayName || '').trim().toLowerCase();
-      const canUseNameFallback = Boolean(normName) && !duplicateNamesSet.has(normName);
-      const relevantAssessments = assessments.filter(a => {
-        if (a.studentId === u.uid) return true;
-        if (canUseNameFallback && !userIdsSet.has(a.studentId) && (a.studentName || '').trim().toLowerCase() === normName) {
-          return true;
-        }
-        return false;
+      const summary = computeStudentAccumulation({
+        student: u,
+        assessments,
+        stageConfig,
+        weightsConfig,
+        userIdsSet,
+        duplicateNamesSet,
       });
 
       STAGES.forEach(s => {
-        const stageScoreData = computeStageScore(relevantAssessments, u.uid, s.id, u.role, u.displayName, canUseNameFallback);
+        const comp = summary.perStage[s.id];
         const attendance = computeAttendanceForStage(u.uid, s.id, sessions, attRecords);
         const task = computeTaskForStage(u, s.id, deadlines, submissions);
 
-        const stageScore = stageScoreData.score;
-        const contribution = stageScore !== null
-          ? Math.round((stageScore * (s.defaultWeight / 100)) * 100) / 100
-          : 0;
-
         perStage[s.id] = {
-          stageScore,
-          categoryAvg: stageScoreData.categoryAvg,
-          assessmentCount: stageScoreData.count,
+          stageScore: comp.score,
+          categoryAvg: comp.categoryAvg,
+          assessmentCount: comp.assessorCount,
           attendance,
           task,
-          contribution,
+          contribution: comp.contribution,
         };
       });
 
-      let accumulatedSum = 0;
-      let totalWeightFilled = 0;
-      STAGES.forEach(s => {
-        const sc = perStage[s.id].stageScore;
-        if (sc !== null) {
-          accumulatedSum += sc * (s.defaultWeight / 100);
-          totalWeightFilled += s.defaultWeight;
-        }
-      });
-      const accumulatedScore = Math.round(accumulatedSum * 10) / 10;
-      const stagesWithData = STAGES.filter(s => perStage[s.id].stageScore !== null).length;
+      const gpComp = summary.components.find(c => c.key === 'NILAI_PERTUNJUKAN');
+      const componentsWithData = summary.components.filter(c => c.hasData).length;
 
       return {
         user: u,
         perStage,
-        accumulatedScore,
-        finalPredikat: getPredikat(accumulatedScore),
-        stagesWithData,
-        totalWeightFilled,
+        summary,
+        groupPerformanceScore: summary.groupPerformance.score,
+        groupPerformanceContribution: gpComp?.contribution ?? 0,
+        accumulatedScore: summary.accumulatedScore,
+        finalPredikat: summary.predikat,
+        stagesWithData: componentsWithData,
+        componentsWithData,
+        totalWeightFilled: summary.filledWeightPct,
       };
     }).sort((a, b) => {
       if (a.stagesWithData === 0 && b.stagesWithData > 0) return 1;
       if (b.stagesWithData === 0 && a.stagesWithData > 0) return -1;
       return b.accumulatedScore - a.accumulatedScore;
     });
-  }, [users, assessments, sessions, attRecords, deadlines, submissions, userIdsSet, duplicateNamesSet]);
+  }, [users, assessments, stageConfig, weightsConfig, sessions, attRecords, deadlines, submissions, userIdsSet, duplicateNamesSet]);
 
   // Untuk staff: filter lengkap
   const filteredRecap = useMemo(() => {
@@ -571,6 +511,9 @@ export const GradeRecapModule: React.FC = () => {
   // ═══════════════════════════════════════════════════════
   const handleExportXLSX = () => {
     try {
+      const w = accumulationWeights;
+      const weightFormulaDesc = `Persiapan ${w.PERSIAPAN}% • Pelaksanaan ${w.PELAKSANAAN}% • Proses Pertunjukan ${w.PERTUNJUKAN}% • Evaluasi ${w.PASCA}% • Nilai Pertunjukan Kelompok ${w.NILAI_PERTUNJUKAN}%`;
+
       // ══════════════ MODE SISWA: hanya rapor pribadi ══════════════
       if (isStudent) {
         const r = visibleRecap[0];
@@ -588,68 +531,94 @@ export const GradeRecapModule: React.FC = () => {
             ['Peran', r.user.role],
             ['Divisi', r.user.divisionName || 'Pemeran'],
             ['', ''],
+            ['Nilai Pertunjukan (Kelompok)', r.groupPerformanceScore ?? '-'],
             ['NILAI AKHIR', r.accumulatedScore],
             ['Predikat', r.stagesWithData > 0 ? r.finalPredikat.predikat : '-'],
             ['Keterangan', r.stagesWithData > 0 ? r.finalPredikat.label : 'Belum dinilai'],
             ['Bobot Terisi', `${r.totalWeightFilled}%`],
-            ['Tahap Selesai', `${r.stagesWithData}/4`],
+            ['Komponen Selesai', `${r.componentsWithData}/5`],
             ['', ''],
-            ['Rumus Nilai Akhir', 'Σ (Nilai Tahap × Bobot%)'],
-            ['Bobot per Tahap', 'Persiapan 20% • Pelaksanaan 35% • Pertunjukan 30% • Pasca 15%'],
+            ['Rumus Nilai Akhir', 'Σ (Nilai Komponen × Bobot%)'],
+            ['Bobot Komponen', weightFormulaDesc],
             ['', ''],
             ['Tanggal Unduh', new Date().toLocaleString('id-ID')],
           ],
         };
 
         const sheetPerTahap = {
-          name: 'Per Tahapan',
+          name: 'Rincian Komponen',
           headers: [
-            'Tahap', 'Bobot', 'Nilai Tahap', 'Kontribusi',
+            'Komponen', 'Bobot', 'Nilai', 'Kontribusi',
             'Guru', 'Koordinator', 'Rekan Kerja', 'Anggota Tim', 'Jml Penilaian',
             'Hadir', 'Izin', 'Sakit', 'Alpa', '% Kehadiran',
             'Tepat Waktu', 'Terlambat', 'Belum', '% Tepat Waktu',
           ],
-          rows: STAGES.map(s => {
-            const d = r.perStage[s.id];
-            return [
-              STAGE_LABEL[s.id],
-              `${s.defaultWeight}%`,
-              d.stageScore ?? '-',
-              d.stageScore !== null ? d.contribution : '-',
-              d.categoryAvg.GURU ?? '-',
-              d.categoryAvg.ATASAN ?? '-',
-              d.categoryAvg.REKAN ?? '-',
-              d.categoryAvg.BAWAHAN ?? '-',
-              d.assessmentCount,
-              d.attendance.hadir,
-              d.attendance.izin,
-              d.attendance.sakit,
-              d.attendance.alpa,
-              `${d.attendance.pct}%`,
-              d.task.tepatWaktu,
-              d.task.terlambat,
-              d.task.belum,
-              `${d.task.pctOnTime}%`,
-            ];
-          }),
+          rows: [
+            ...STAGES.map(s => {
+              const d = r.perStage[s.id];
+              const pct = w[s.id];
+              return [
+                STAGE_LABEL[s.id],
+                `${pct}%`,
+                d.stageScore ?? '-',
+                d.stageScore !== null ? d.contribution : '-',
+                d.categoryAvg.GURU ?? '-',
+                d.categoryAvg.ATASAN ?? '-',
+                d.categoryAvg.REKAN ?? '-',
+                d.categoryAvg.BAWAHAN ?? '-',
+                d.assessmentCount,
+                d.attendance.hadir,
+                d.attendance.izin,
+                d.attendance.sakit,
+                d.attendance.alpa,
+                `${d.attendance.pct}%`,
+                d.task.tepatWaktu,
+                d.task.terlambat,
+                d.task.belum,
+                `${d.task.pctOnTime}%`,
+              ];
+            }),
+            [
+              'Nilai Pertunjukan (Kelompok)',
+              `${w.NILAI_PERTUNJUKAN}%`,
+              r.groupPerformanceScore ?? '-',
+              r.groupPerformanceScore !== null ? r.groupPerformanceContribution : '-',
+              r.groupPerformanceScore ?? '-',
+              '-', '-', '-', r.groupPerformanceScore !== null ? 1 : 0,
+              '-', '-', '-', '-', '-', '-', '-', '-', '-',
+            ],
+          ],
         };
 
         const myComments = assessments
-          .filter(a => a.studentId === r.user.uid && a.comment && a.comment.trim())
+          .filter(a => !isGroupPerformanceAssessment(a) && a.studentId === r.user.uid && a.comment && a.comment.trim())
           .sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
 
         const sheetKomentar = {
           name: 'Komentar Penilai',
           headers: ['Tanggal', 'Tahap', 'Kategori', 'Nilai', 'Komentar'],
-          rows: myComments.length === 0
-            ? [['-', '-', '-', '-', 'Belum ada komentar dari penilai']]
-            : myComments.map(c => [
-                new Date(c.createdAt || '').toLocaleString('id-ID'),
-                STAGE_LABEL[c.stage as ProductionStage] || c.stage,
-                CATEGORY_LABEL[((c as any).assessorCategory as AssessorCategory) || 'REKAN'],
-                c.totalScore,
-                c.comment || '',
-              ]),
+          rows: [
+            ...(r.summary.groupPerformance.score !== null && r.summary.groupPerformance.comment
+              ? [[
+                  r.summary.groupPerformance.updatedAt
+                    ? new Date(r.summary.groupPerformance.updatedAt).toLocaleString('id-ID')
+                    : '-',
+                  'NILAI PERTUNJUKAN KELOMPOK',
+                  'Guru Pengampu',
+                  r.summary.groupPerformance.score,
+                  r.summary.groupPerformance.comment,
+                ]]
+              : []),
+            ...(myComments.length === 0 && !r.summary.groupPerformance.comment
+              ? [['-', '-', '-', '-', 'Belum ada komentar dari penilai']]
+              : myComments.map(c => [
+                  new Date(c.createdAt || '').toLocaleString('id-ID'),
+                  STAGE_LABEL[c.stage as ProductionStage] || c.stage,
+                  CATEGORY_LABEL[((c as any).assessorCategory as AssessorCategory) || 'REKAN'],
+                  c.totalScore,
+                  c.comment || '',
+                ])),
+          ],
         };
 
         const safeName = r.user.displayName.replace(/[^a-zA-Z0-9]/g, '_');
@@ -669,7 +638,8 @@ export const GradeRecapModule: React.FC = () => {
         rows: [
           ['Kelas', activeClass?.name || '-'],
           ['Tahun Ajaran', activeClass?.academicYear || '2025/2026'],
-          ['Mode Perhitungan', 'AKUMULASI (Σ tahap × bobot)'],
+          ['Mode Perhitungan', 'AKUMULASI 5 KOMPONEN (4 Tahap + Nilai Pertunjukan Kelompok)'],
+          ['Nilai Pertunjukan Kelompok', groupPerformanceData.score ?? 'Belum Dinilai'],
           ['', ''],
           ['Total Siswa', users.length],
           ['Siswa Sudah Dinilai', classStats.totalWithScore],
@@ -687,9 +657,9 @@ export const GradeRecapModule: React.FC = () => {
           ['E (<60)', classStats.distribution.E],
           ['Belum Dinilai', classStats.distribution.NONE],
           ['', ''],
-          ['Rumus', 'Nilai Akhir = Σ (Nilai Tahap × Bobot%)'],
-          ['Bobot', 'Persiapan 20% • Pelaksanaan 35% • Pertunjukan 30% • Pasca 15%'],
-          ['Catatan', 'Kalau hanya sebagian tahap terisi, nilai akhir proporsional'],
+          ['Rumus', 'Nilai Akhir = Σ (Nilai Komponen × Bobot%)'],
+          ['Bobot', weightFormulaDesc],
+          ['Catatan', 'Nilai Pertunjukan Kelompok diberikan oleh Guru dan otomatis diterapkan ke seluruh siswa kelas'],
           ['', ''],
           ['Tanggal Export', new Date().toLocaleString('id-ID')],
         ],
@@ -699,8 +669,12 @@ export const GradeRecapModule: React.FC = () => {
         name: 'Nilai Akhir',
         headers: [
           'No', 'Nama', 'Peran', 'Divisi',
-          'Persiapan (20%)', 'Pelaksanaan (35%)', 'Pertunjukan (30%)', 'Pasca (15%)',
-          'NILAI AKHIR', 'Predikat', 'Keterangan', 'Bobot Terisi', 'Jml Tahap',
+          `Persiapan (${w.PERSIAPAN}%)`,
+          `Pelaksanaan (${w.PELAKSANAAN}%)`,
+          `Proses Pentas (${w.PERTUNJUKAN}%)`,
+          `Evaluasi (${w.PASCA}%)`,
+          `Nilai Pertunjukan (${w.NILAI_PERTUNJUKAN}%)`,
+          'NILAI AKHIR', 'Predikat', 'Keterangan', 'Bobot Terisi', 'Komponen Terisi',
         ],
         rows: filteredRecap.map((r, i) => [
           i + 1,
@@ -711,22 +685,24 @@ export const GradeRecapModule: React.FC = () => {
           r.perStage.PELAKSANAAN.stageScore ?? '-',
           r.perStage.PERTUNJUKAN.stageScore ?? '-',
           r.perStage.PASCA.stageScore ?? '-',
+          r.groupPerformanceScore ?? '-',
           r.accumulatedScore,
           r.stagesWithData > 0 ? r.finalPredikat.predikat : '-',
           r.stagesWithData > 0 ? r.finalPredikat.label : 'Belum dinilai',
           `${r.totalWeightFilled}%`,
-          `${r.stagesWithData}/4`,
+          `${r.componentsWithData}/5`,
         ]),
       };
 
       const sheetKontribusi = {
-        name: 'Kontribusi Per Tahap',
+        name: 'Kontribusi Per Komponen',
         headers: [
           'Nama', 'Peran',
           'Persiapan (Nilai)', 'Persiapan (Kontribusi)', 'Persiapan (Bobot)',
           'Pelaksanaan (Nilai)', 'Pelaksanaan (Kontribusi)', 'Pelaksanaan (Bobot)',
-          'Pertunjukan (Nilai)', 'Pertunjukan (Kontribusi)', 'Pertunjukan (Bobot)',
-          'Pasca (Nilai)', 'Pasca (Kontribusi)', 'Pasca (Bobot)',
+          'Proses Pentas (Nilai)', 'Proses Pentas (Kontribusi)', 'Proses Pentas (Bobot)',
+          'Evaluasi (Nilai)', 'Evaluasi (Kontribusi)', 'Evaluasi (Bobot)',
+          'Nilai Pertunjukan (Nilai)', 'Nilai Pertunjukan (Kontribusi)', 'Nilai Pertunjukan (Bobot)',
           'TOTAL AKUMULASI',
         ],
         rows: filteredRecap.map(r => {
@@ -736,10 +712,15 @@ export const GradeRecapModule: React.FC = () => {
             row.push(
               d.stageScore ?? '-',
               d.stageScore !== null ? d.contribution : '-',
-              `${s.defaultWeight}%`
+              `${w[s.id]}%`
             );
           });
-          row.push(r.accumulatedScore);
+          row.push(
+            r.groupPerformanceScore ?? '-',
+            r.groupPerformanceScore !== null ? r.groupPerformanceContribution : '-',
+            `${w.NILAI_PERTUNJUKAN}%`,
+            r.accumulatedScore
+          );
           return row;
         }),
       };
@@ -819,13 +800,14 @@ export const GradeRecapModule: React.FC = () => {
       const allComments = assessments
         .filter(a => a.comment && a.comment.trim())
         .map(a => {
-          const student = users.find(u => u.uid === a.studentId);
+          const isGroup = isGroupPerformanceAssessment(a);
+          const student = isGroup ? null : users.find(u => u.uid === a.studentId);
           return {
-            studentName: student?.displayName || a.studentName,
-            studentRole: student?.role || a.studentRole || '-',
+            studentName: isGroup ? 'SELURUH KELOMPOK KELAS' : (student?.displayName || a.studentName),
+            studentRole: isGroup ? 'Kelompok' : (student?.role || a.studentRole || '-'),
             assessorName: a.assessorName,
             category: CATEGORY_LABEL[((a as any).assessorCategory as AssessorCategory) || 'REKAN'],
-            stage: STAGE_LABEL[a.stage as ProductionStage] || a.stage,
+            stage: isGroup ? 'Nilai Pertunjukan (Kelompok)' : (STAGE_LABEL[a.stage as ProductionStage] || a.stage),
             score: a.totalScore,
             comment: a.comment || '',
           };
@@ -1227,15 +1209,37 @@ export const GradeRecapModule: React.FC = () => {
       {/* PANEL SUMBER DATA & APPS SCRIPT (GOOGLE SHEET) — STAFF */}
       {renderAppsScriptPanel()}
 
-      {/* INFO AKUMULASI */}
-      <div className="p-4 rounded-2xl bg-gradient-to-r from-indigo-50 to-purple-50 dark:from-indigo-500/10 dark:to-purple-500/10 border-2 border-indigo-200 dark:border-indigo-500/40 flex items-start gap-3 print:hidden">
-        <Sigma className="w-5 h-5 text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5" />
-        <div className="text-[11px] text-indigo-900 dark:text-indigo-200 leading-relaxed">
-          <p className="font-black text-xs mb-1">📊 Sistem Nilai Akumulasi</p>
-          <p>
-            <strong>Nilai Akhir = Σ (Nilai Tahap × Bobot)</strong>. Bobot: Persiapan 20% • Pelaksanaan 35% • Pertunjukan 30% • Pasca 15%.
-            {!isStudent && ' Kalau hanya sebagian tahap terisi, nilai akhir proporsional.'}
-          </p>
+      {/* INFO AKUMULASI 5 KOMPONEN */}
+      <div className="p-4 rounded-2xl bg-gradient-to-r from-indigo-50 via-purple-50 to-fuchsia-50 dark:from-indigo-500/10 dark:via-purple-500/10 dark:to-fuchsia-500/10 border-2 border-indigo-200 dark:border-indigo-500/40 flex flex-col lg:flex-row lg:items-center justify-between gap-3 print:hidden">
+        <div className="flex items-start gap-3">
+          <Sigma className="w-5 h-5 text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5" />
+          <div className="text-[11px] text-indigo-900 dark:text-indigo-200 leading-relaxed">
+            <p className="font-black text-xs mb-1">📊 Sistem Nilai Akumulasi (100%)</p>
+            <p>
+              <strong>Nilai Akhir = Σ (Nilai Komponen × Bobot)</strong>: Persiapan {accumulationWeights.PERSIAPAN}% • Pelaksanaan {accumulationWeights.PELAKSANAAN}% • Proses Pertunjukan {accumulationWeights.PERTUNJUKAN}% • Evaluasi {accumulationWeights.PASCA}% • <span className="font-bold text-fuchsia-700 dark:text-fuchsia-300">Nilai Pertunjukan Kelompok {accumulationWeights.NILAI_PERTUNJUKAN}%</span>.
+              {isStudent && ' Klik tanda panah (▶) pada baris nama Anda atau lihat rincian di bawah untuk melihat transparansi persentase.'}
+            </p>
+          </div>
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          <div className="px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border-2 border-fuchsia-300 dark:border-fuchsia-500/40 flex items-center gap-2 shadow-sm">
+            <Sparkles className="w-4 h-4 text-fuchsia-600 dark:text-fuchsia-400 shrink-0" />
+            <div>
+              <p className="text-[9px] font-bold uppercase text-fuchsia-700 dark:text-fuchsia-300">Nilai Pertunjukan Kelompok</p>
+              <p className="text-sm font-black font-mono text-fuchsia-900 dark:text-fuchsia-200">
+                {groupPerformanceData.score !== null ? `${groupPerformanceData.score.toFixed(1)} / 100` : 'Belum Dinilai'}
+              </p>
+            </div>
+          </div>
+          {canConfigureSheet && (
+            <button
+              type="button"
+              onClick={() => window.dispatchEvent(new CustomEvent('spppt-navigate', { detail: { module: 'nilai' } }))}
+              className="px-3 py-2 rounded-xl bg-fuchsia-600 hover:bg-fuchsia-700 text-white font-bold text-xs shadow-sm transition shrink-0"
+            >
+              Input Nilai Pertunjukan
+            </button>
+          )}
         </div>
       </div>
 
@@ -1370,13 +1374,29 @@ export const GradeRecapModule: React.FC = () => {
                   <th className="py-3 px-3 text-center w-12">No</th>
                   <th className="py-3 px-3">Nama</th>
                   <th className="py-3 px-3">Peran</th>
-                  <th className="py-3 px-3 text-center">Persiapan</th>
-                  <th className="py-3 px-3 text-center">Pelaksanaan</th>
-                  <th className="py-3 px-3 text-center">Pertunjukan</th>
-                  <th className="py-3 px-3 text-center">Pasca</th>
+                  <th className="py-3 px-3 text-center">
+                    Persiapan
+                    <div className="text-[9px] font-normal text-slate-400">({accumulationWeights.PERSIAPAN}%)</div>
+                  </th>
+                  <th className="py-3 px-3 text-center">
+                    Pelaksanaan
+                    <div className="text-[9px] font-normal text-slate-400">({accumulationWeights.PELAKSANAAN}%)</div>
+                  </th>
+                  <th className="py-3 px-3 text-center">
+                    Proses Pentas
+                    <div className="text-[9px] font-normal text-slate-400">({accumulationWeights.PERTUNJUKAN}%)</div>
+                  </th>
+                  <th className="py-3 px-3 text-center">
+                    Evaluasi
+                    <div className="text-[9px] font-normal text-slate-400">({accumulationWeights.PASCA}%)</div>
+                  </th>
+                  <th className="py-3 px-3 text-center bg-fuchsia-50 dark:bg-fuchsia-500/10 text-fuchsia-800 dark:text-fuchsia-300">
+                    Nilai Pertunjukan
+                    <div className="text-[9px] font-normal text-fuchsia-600 dark:text-fuchsia-400">Kelompok ({accumulationWeights.NILAI_PERTUNJUKAN}%)</div>
+                  </th>
                   <th className="py-3 px-3 text-center bg-indigo-50 dark:bg-indigo-500/10">
                     NILAI AKHIR
-                    <div className="text-[9px] font-normal mt-0.5 text-indigo-600 dark:text-indigo-400">(Σ akumulasi)</div>
+                    <div className="text-[9px] font-normal mt-0.5 text-indigo-600 dark:text-indigo-400">(Σ 100%)</div>
                   </th>
                   <th className="py-3 px-3 text-center">Predikat</th>
                   <th className="py-3 px-3 text-center w-12 print:hidden">Aksi</th>
@@ -1396,6 +1416,7 @@ export const GradeRecapModule: React.FC = () => {
                         <td className="py-3 px-3 text-[11px] text-slate-600 dark:text-slate-400">{r.user.role}</td>
                         {STAGES.map(s => {
                           const sc = r.perStage[s.id].stageScore;
+                          const pct = accumulationWeights[s.id];
                           return (
                             <td key={s.id} className="py-3 px-3 text-center font-mono font-bold">
                               {sc !== null ? (
@@ -1407,7 +1428,7 @@ export const GradeRecapModule: React.FC = () => {
                                     sc >= 60 ? 'text-orange-600' : 'text-rose-600'
                                   }`}>{sc.toFixed(1)}</span>
                                   <div className="text-[9px] font-normal text-slate-400 print:hidden">
-                                    ×{s.defaultWeight}% = {r.perStage[s.id].contribution.toFixed(1)}
+                                    ×{pct}% = {r.perStage[s.id].contribution.toFixed(1)}
                                   </div>
                                 </div>
                               ) : (
@@ -1416,6 +1437,20 @@ export const GradeRecapModule: React.FC = () => {
                             </td>
                           );
                         })}
+                        <td className="py-3 px-3 text-center font-mono font-bold bg-fuchsia-50/50 dark:bg-fuchsia-500/5">
+                          {r.groupPerformanceScore !== null ? (
+                            <div>
+                              <span className="text-fuchsia-700 dark:text-fuchsia-300">
+                                {r.groupPerformanceScore.toFixed(1)}
+                              </span>
+                              <div className="text-[9px] font-normal text-fuchsia-600/80 dark:text-fuchsia-400/80 print:hidden">
+                                ×{accumulationWeights.NILAI_PERTUNJUKAN}% = {r.groupPerformanceContribution.toFixed(1)}
+                              </div>
+                            </div>
+                          ) : (
+                            <span className="text-slate-300 dark:text-slate-600">-</span>
+                          )}
+                        </td>
                         <td className="py-3 px-3 text-center bg-indigo-50/50 dark:bg-indigo-500/5">
                           {r.stagesWithData > 0 ? (
                             <div>
@@ -1449,26 +1484,25 @@ export const GradeRecapModule: React.FC = () => {
 
                       {isExpanded && (
                         <tr className="bg-slate-50/60 dark:bg-slate-800/40 print:bg-transparent">
-                          <td colSpan={10} className="p-4">
+                          <td colSpan={11} className="p-4">
                             <div className="space-y-4">
-                              <div className="flex items-center justify-between flex-wrap gap-2">
-                                <p className="text-xs font-black text-slate-900 dark:text-white flex items-center gap-2">
-                                  <Layers className="w-4 h-4 text-indigo-600 print:hidden" />
-                                  Rincian Detail: {r.user.displayName}
-                                </p>
-                                <span className={`font-mono px-3 py-1.5 rounded-md font-black text-sm ${r.finalPredikat.color}`}>
-                                  Nilai Akhir: {r.accumulatedScore.toFixed(1)} ({r.finalPredikat.predikat})
-                                </span>
-                              </div>
+                              <AccumulationBreakdownCard
+                                summary={r.summary}
+                                studentName={r.user.displayName}
+                                studentRole={r.user.role}
+                                customRoleWeights={weightsConfig?.weights?.[normalizeUserRole(r.user.role)]}
+                                compact
+                              />
 
                               {STAGES.map(s => {
                                 const d = r.perStage[s.id];
+                                const pct = accumulationWeights[s.id];
                                 return (
                                   <div key={s.id} className="p-3 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 print:border-slate-300">
                                     <div className="flex items-center justify-between mb-2 flex-wrap gap-2">
                                       <span className="text-xs font-black text-slate-800 dark:text-white">
                                         📌 {STAGE_LABEL[s.id]}
-                                        <span className="text-[10px] font-normal text-slate-400 ml-1">(Bobot {s.defaultWeight}%)</span>
+                                        <span className="text-[10px] font-normal text-slate-400 ml-1">(Bobot {pct}%)</span>
                                       </span>
                                       {d.stageScore !== null && (
                                         <span className="text-xs font-black text-slate-900 dark:text-white font-mono">
@@ -1507,45 +1541,12 @@ export const GradeRecapModule: React.FC = () => {
 
                                     {d.assessmentCount === 0 && (
                                       <p className="text-[10px] text-slate-400 italic mt-2">
-                                        ⚠️ Belum ada penilaian untuk tahap ini
+                                        ⚠️ Belum ada penilaian 360° untuk tahap ini
                                       </p>
                                     )}
                                   </div>
                                 );
                               })}
-
-                              {/* RINGKASAN AKUMULASI */}
-                              <div className="p-4 rounded-2xl bg-gradient-to-r from-indigo-50 to-purple-50 dark:from-indigo-500/10 dark:to-purple-500/10 border-2 border-indigo-200 dark:border-indigo-500/40 print:border-slate-300 print:bg-white">
-                                <p className="text-xs font-black text-indigo-900 dark:text-indigo-200 mb-2 flex items-center gap-2">
-                                  <Sigma className="w-4 h-4 print:hidden" /> RINGKASAN AKUMULASI
-                                </p>
-                                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[10px]">
-                                  <div className="p-2 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
-                                    <p className="text-slate-500 dark:text-slate-400 font-bold">Nilai Akhir</p>
-                                    <p className="text-lg font-black text-indigo-700 dark:text-indigo-300 mt-0.5">{r.accumulatedScore.toFixed(1)}</p>
-                                    <p className="text-[9px] text-slate-500">Σ (tahap × bobot)</p>
-                                  </div>
-                                  <div className="p-2 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
-                                    <p className="text-slate-500 dark:text-slate-400 font-bold">Predikat</p>
-                                    <p className={`text-lg font-black mt-0.5 ${r.finalPredikat.color.split(' ')[0]}`}>{r.finalPredikat.predikat}</p>
-                                    <p className="text-[9px] text-slate-500">{r.finalPredikat.label}</p>
-                                  </div>
-                                  <div className="p-2 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
-                                    <p className="text-slate-500 dark:text-slate-400 font-bold">Bobot Terisi</p>
-                                    <p className="text-lg font-black text-slate-800 dark:text-slate-200 mt-0.5">{r.totalWeightFilled}%</p>
-                                    <p className="text-[9px] text-slate-500">{r.stagesWithData}/4 tahap</p>
-                                  </div>
-                                  <div className="p-2 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
-                                    <p className="text-slate-500 dark:text-slate-400 font-bold">Status</p>
-                                    <p className="text-sm font-black text-slate-800 dark:text-slate-200 mt-0.5">
-                                      {r.stagesWithData === 4 ? '✅ Lengkap' : `⏳ ${r.stagesWithData}/4`}
-                                    </p>
-                                    <p className="text-[9px] text-slate-500">
-                                      {r.stagesWithData === 4 ? 'Semua tahap' : 'Belum semua tahap'}
-                                    </p>
-                                  </div>
-                                </div>
-                              </div>
                             </div>
                           </td>
                         </tr>

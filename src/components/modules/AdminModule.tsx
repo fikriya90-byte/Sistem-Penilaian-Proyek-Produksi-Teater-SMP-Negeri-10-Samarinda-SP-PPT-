@@ -14,13 +14,14 @@ import {
   deleteUserProfile,
 } from '../../services/adminService';
 import { useToast } from '../common/Toast';
+import { AllClassRecapSection } from './AllClassRecapSection';
 
 interface AdminModuleProps {
   defaultTab?: 'guru' | 'siswa';
 }
 
 export const AdminModule: React.FC<AdminModuleProps> = ({ defaultTab = 'guru' }) => {
-  const { user, classes } = useAuth();
+  const { user, classes, setActiveClass } = useAuth();
   const { showToast } = useToast();
 
   const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
@@ -287,6 +288,18 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ defaultTab = 'guru' })
           </div>
         </div>
       </div>
+
+      {classes.length > 0 && (
+        <AllClassRecapSection
+          classes={classes}
+          onOpenClassRecap={(c) => {
+            setActiveClass(c);
+            setTimeout(() => {
+              window.dispatchEvent(new CustomEvent('spppt-navigate', { detail: { module: 'rekap-nilai' } }));
+            }, 50);
+          }}
+        />
+      )}
 
       {/* Warning: Guru tanpa WA */}
       {teachers.filter(t => t.role === 'Guru Pengampu' && !t.phone?.trim()).length > 0 && (

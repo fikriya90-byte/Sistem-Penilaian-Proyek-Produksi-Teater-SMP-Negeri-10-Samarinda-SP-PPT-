@@ -6,7 +6,7 @@ import {
   Bot, Target, Link2, Folder, ExternalLink, HelpCircle, CheckCircle2, XCircle
 } from 'lucide-react';
 import { useAuth } from '../../core/authContext';
-import { ASSESSOR_WEIGHTS, AssessorWeightConfig } from '../../core/constants';
+import { ASSESSOR_WEIGHTS, AssessorWeightConfig, DEFAULT_ACCUMULATION_WEIGHTS } from '../../core/constants';
 import { recordAuditLog, updateUserProfile } from '../../services/firestoreService';
 import {
   getSheetBackupUrl, loadSharedSheetBackupUrl, saveSheetBackupUrl,
@@ -82,13 +82,14 @@ export const SettingsModule: React.FC = () => {
     return initial;
   });
   const [selectedRole, setSelectedRole] = useState<string>('Pimpinan Produksi');
-  const [weightPersiapan, setWeightPersiapan] = useState(20);
-  const [weightPelaksanaan, setWeightPelaksanaan] = useState(35);
-  const [weightPertunjukan, setWeightPertunjukan] = useState(30);
-  const [weightPasca, setWeightPasca] = useState(15);
+  const [weightPersiapan, setWeightPersiapan] = useState<number>(DEFAULT_ACCUMULATION_WEIGHTS.PERSIAPAN);
+  const [weightPelaksanaan, setWeightPelaksanaan] = useState<number>(DEFAULT_ACCUMULATION_WEIGHTS.PELAKSANAAN);
+  const [weightPertunjukan, setWeightPertunjukan] = useState<number>(DEFAULT_ACCUMULATION_WEIGHTS.PERTUNJUKAN);
+  const [weightPasca, setWeightPasca] = useState<number>(DEFAULT_ACCUMULATION_WEIGHTS.PASCA);
+  const [weightNilaiPertunjukan, setWeightNilaiPertunjukan] = useState<number>(DEFAULT_ACCUMULATION_WEIGHTS.NILAI_PERTUNJUKAN);
 
   const [isResetting, setIsResetting] = useState(false);
-  const totalStageWeight = weightPersiapan + weightPelaksanaan + weightPertunjukan + weightPasca;
+  const totalStageWeight = weightPersiapan + weightPelaksanaan + weightPertunjukan + weightPasca + weightNilaiPertunjukan;
   const currentWeights = weights[selectedRole] || { GURU: 0, ATASAN: 50, REKAN: 50, BAWAHAN: 0 };
   const totalAssessorWeight = currentWeights.GURU + currentWeights.ATASAN + currentWeights.REKAN + currentWeights.BAWAHAN;
 
@@ -117,8 +118,23 @@ export const SettingsModule: React.FC = () => {
         const ref = doc(db, 'classes', activeClass.id, 'config', 'assessorWeights');
         const snap = await getDoc(ref);
         if (snap.exists()) {
-          const data = snap.data().weights;
-          if (data) setWeights({ ...weights, ...data });
+          const docData = snap.data();
+          if (docData.weights) setWeights(prev => ({ ...prev, ...docData.weights }));
+          const sw = docData.stageWeights;
+          if (sw && typeof sw === 'object') {
+            const p1 = Number(sw.PERSIAPAN);
+            const p2 = Number(sw.PELAKSANAAN);
+            const p3 = Number(sw.PERTUNJUKAN);
+            const p4 = Number(sw.PASCA);
+            const np = Number(sw.NILAI_PERTUNJUKAN);
+            if ([p1, p2, p3, p4, np].every(n => Number.isFinite(n)) && p1 + p2 + p3 + p4 + np === 100) {
+              setWeightPersiapan(p1);
+              setWeightPelaksanaan(p2);
+              setWeightPertunjukan(p3);
+              setWeightPasca(p4);
+              setWeightNilaiPertunjukan(np);
+            }
+          }
         }
       } catch (err) { /* ignore */ }
     })();
@@ -197,12 +213,23 @@ export const SettingsModule: React.FC = () => {
       }
     }
     if (totalStageWeight !== 100) {
-      showToast('Total bobot 4 tahapan produksi wajib 100%!', 'error');
+      showToast('Total bobot 5 komponen akumulasi (4 tahap + Nilai Pertunjukan Kelompok) wajib 100%!', 'error');
       return;
     }
     try {
       const ref = doc(db, 'classes', activeClass.id, 'config', 'assessorWeights');
-      await setDoc(ref, { weights, stageWeights: { PERSIAPAN: weightPersiapan, PELAKSANAAN: weightPelaksanaan, PERTUNJUKAN: weightPertunjukan, PASCA: weightPasca }, updatedAt: new Date().toISOString(), updatedBy: user?.uid }, { merge: true });
+      await setDoc(ref, {
+        weights,
+        stageWeights: {
+          PERSIAPAN: weightPersiapan,
+          PELAKSANAAN: weightPelaksanaan,
+          PERTUNJUKAN: weightPertunjukan,
+          PASCA: weightPasca,
+          NILAI_PERTUNJUKAN: weightNilaiPertunjukan,
+        },
+        updatedAt: new Date().toISOString(),
+        updatedBy: user?.uid,
+      }, { merge: true });
       showToast('Konfigurasi bobot berhasil disimpan!', 'success');
     } catch (err: any) { showToast('Gagal menyimpan: ' + err.message, 'error'); }
   };
@@ -377,19 +404,44 @@ export const SettingsModule: React.FC = () => {
               </div>
             </div>
 
-            <div className="pt-3 border-t border-slate-100 dark:border-slate-700">
-              <div className="flex items-center justify-between mb-1.5">
-                <span className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5"><Target className="w-3.5 h-3.5" /> Bobot 4 Tahapan Produksi</span>
+            <div className="pt-3 border-t border-slate-100 dark:border-slate-700 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5"><Target className="w-3.5 h-3.5" /> Bobot Akumulasi Nilai Akhir (5 Komponen)</span>
                 <span className={`text-xs font-extrabold font-mono ${totalStageWeight === 100 ? 'text-emerald-600' : 'text-rose-600'}`}>Total: {totalStageWeight}%</span>
               </div>
-              <div className="grid grid-cols-4 gap-2">
-                {[{ label: 'Persiapan', value: weightPersiapan, set: setWeightPersiapan }, { label: 'Pelaksanaan', value: weightPelaksanaan, set: setWeightPelaksanaan }, { label: 'Pentas', value: weightPertunjukan, set: setWeightPertunjukan }, { label: 'Pasca', value: weightPasca, set: setWeightPasca }].map((s, i) => (
-                  <div key={i} className="p-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-center">
-                    <span className="text-[9px] font-bold text-slate-500 dark:text-slate-400 block">{s.label}</span>
-                    <input type="number" value={s.value} onChange={(e) => s.set(parseInt(e.target.value) || 0)} className="w-full text-center text-xs font-bold font-mono mt-0.5 bg-transparent text-slate-800 dark:text-white" />
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                {[
+                  { label: 'Persiapan', value: weightPersiapan, set: setWeightPersiapan, highlight: false },
+                  { label: 'Pelaksanaan', value: weightPelaksanaan, set: setWeightPelaksanaan, highlight: false },
+                  { label: 'Proses Pentas', value: weightPertunjukan, set: setWeightPertunjukan, highlight: false },
+                  { label: 'Evaluasi', value: weightPasca, set: setWeightPasca, highlight: false },
+                  { label: 'Nilai Pertunjukan (Kel.)', value: weightNilaiPertunjukan, set: setWeightNilaiPertunjukan, highlight: true },
+                ].map((s, i) => (
+                  <div
+                    key={i}
+                    className={`p-2 rounded-xl border text-center ${
+                      s.highlight
+                        ? 'bg-fuchsia-50 dark:bg-fuchsia-500/10 border-fuchsia-300 dark:border-fuchsia-500/40'
+                        : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700'
+                    }`}
+                  >
+                    <span className={`text-[9px] font-bold block ${s.highlight ? 'text-fuchsia-700 dark:text-fuchsia-300' : 'text-slate-500 dark:text-slate-400'}`}>
+                      {s.label}
+                    </span>
+                    <input
+                      type="number"
+                      min="0"
+                      max="100"
+                      value={s.value}
+                      onChange={(e) => s.set(parseInt(e.target.value) || 0)}
+                      className={`w-full text-center text-xs font-black font-mono mt-0.5 bg-transparent ${s.highlight ? 'text-fuchsia-800 dark:text-fuchsia-200' : 'text-slate-800 dark:text-white'}`}
+                    />
                   </div>
                 ))}
               </div>
+              <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                Standar bawaan: Persiapan 15% + Pelaksanaan 20% + Proses Pentas 15% + Evaluasi 15% + Nilai Pertunjukan Kelompok 35% = 100%.
+              </p>
             </div>
 
             <div className="pt-2 flex justify-end">

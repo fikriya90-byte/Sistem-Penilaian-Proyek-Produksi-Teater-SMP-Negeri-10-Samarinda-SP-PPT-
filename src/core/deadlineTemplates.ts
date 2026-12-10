@@ -534,8 +534,8 @@ export const DEADLINE_TEMPLATES: Record<ProductionStage, DeadlineTemplate[]> = {
 };
 
 export const STAGE_INFO: Record<ProductionStage, { label: string; color: string; gradient: string; desc: string }> = {
-  PERSIAPAN: { label: 'Tahap 1 — Persiapan (20%)', color: 'amber', gradient: 'from-amber-600 to-amber-800', desc: 'Master Timeline, casting, RAB final, perizinan, sketsa & chart tiap divisi' },
-  PELAKSANAAN: { label: 'Tahap 2 — Pelaksanaan (35%)', color: 'blue', gradient: 'from-blue-600 to-blue-800', desc: 'Blocking final, properti selesai, fitting kostum, cue sheet, set terkonstruksi' },
-  PERTUNJUKAN: { label: 'Tahap 3 — Pertunjukan (30%)', color: 'purple', gradient: 'from-purple-600 to-purple-800', desc: 'Run-Through, Technical Rehearsal, Gladi Resik, Pementasan' },
-  PASCA: { label: 'Tahap 4 — Pasca Produksi (15%)', color: 'emerald', gradient: 'from-emerald-600 to-emerald-800', desc: 'LPJ, laporan divisi, inventaris, evaluasi akhir' },
+  PERSIAPAN: { label: 'Tahap 1 — Persiapan (15%)', color: 'amber', gradient: 'from-amber-600 to-amber-800', desc: 'Master Timeline, casting, RAB final, perizinan, sketsa & chart tiap divisi' },
+  PELAKSANAAN: { label: 'Tahap 2 — Pelaksanaan (20%)', color: 'blue', gradient: 'from-blue-600 to-blue-800', desc: 'Blocking final, properti selesai, fitting kostum, cue sheet, set terkonstruksi' },
+  PERTUNJUKAN: { label: 'Tahap 3 — Proses Pertunjukan (15% + 35% Nilai Kelompok)', color: 'purple', gradient: 'from-purple-600 to-purple-800', desc: 'Run-Through, Technical Rehearsal, Gladi Resik, Pementasan' },
+  PASCA: { label: 'Tahap 4 — Pasca Produksi / Evaluasi (15%)', color: 'emerald', gradient: 'from-emerald-600 to-emerald-800', desc: 'LPJ, laporan divisi, inventaris, evaluasi akhir' },
 };

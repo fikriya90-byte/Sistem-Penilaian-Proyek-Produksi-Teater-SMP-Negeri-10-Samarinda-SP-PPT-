@@ -14,6 +14,7 @@ import { db } from '../../core/firebase';
 import { recordAuditLog } from '../../services/firestoreService';
 import { PhotoUploadModal } from '../common/PhotoUploadModal';
 import { doc as firestoreDoc, getDoc } from 'firebase/firestore';
+import { AllClassRecapSection } from './AllClassRecapSection';
 
 interface ManageClassModuleProps {
   embedded?: boolean;
@@ -234,6 +235,19 @@ export const ManageClassModule: React.FC<ManageClassModuleProps> = ({
             </div>
           )}
         </div>
+      )}
+
+      {embedded && classes.length > 0 && (
+        <AllClassRecapSection
+          classes={classes}
+          onOpenClassRecap={(c) => {
+            handleEnterClass(c);
+            setTimeout(() => {
+              if (onNavigate) onNavigate('rekap-nilai');
+              else window.dispatchEvent(new CustomEvent('spppt-navigate', { detail: { module: 'rekap-nilai' } }));
+            }, 80);
+          }}
+        />
       )}
 
       {/* Toolbar */}

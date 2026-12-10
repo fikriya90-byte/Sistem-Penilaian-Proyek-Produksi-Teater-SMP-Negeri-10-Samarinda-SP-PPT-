@@ -28,12 +28,29 @@ export const COLOR_PALETTE = {
   dark: '#1A1A1A',
 };
 
+export const GROUP_PERFORMANCE_WEIGHT = 35;
+
 export const STAGES: { id: ProductionStage; name: string; defaultWeight: number; color: string; desc?: string }[] = [
   { id: 'PERSIAPAN', name: 'Tahap 1: Persiapan', defaultWeight: 15, color: 'border-amber-500 text-amber-600 bg-amber-50' },
   { id: 'PELAKSANAAN', name: 'Tahap 2: Pelaksanaan', defaultWeight: 20, color: 'border-blue-500 text-blue-600 bg-blue-50' },
-  { id: 'PERTUNJUKAN', name: 'Tahap 3: Pertunjukan', defaultWeight: 30, color: 'border-purple-500 text-purple-600 bg-purple-50' },
+  { id: 'PERTUNJUKAN', name: 'Tahap 3: Proses Pertunjukan', defaultWeight: 15, color: 'border-purple-500 text-purple-600 bg-purple-50' },
   { id: 'PASCA', name: 'Tahap 4: Evaluasi', defaultWeight: 15, color: 'border-emerald-500 text-emerald-600 bg-emerald-50' },
 ];
+
+export const DEFAULT_ACCUMULATION_WEIGHTS = {
+  PERSIAPAN: 15,
+  PELAKSANAAN: 20,
+  PERTUNJUKAN: 15,
+  PASCA: 15,
+  NILAI_PERTUNJUKAN: GROUP_PERFORMANCE_WEIGHT,
+} as const;
+
+export const PERFORMANCE_GROUP_RUBRIC = [
+  { key: 'kekompakan', label: 'Kekompakan & Harmonisasi Tim', weight: 25, desc: 'Kerja sama antardivisi, koordinasi panggung & kru selama pertunjukan' },
+  { key: 'artistik', label: 'Kualitas Artistik & Tata Teknis', weight: 25, desc: 'Tata panggung, properti, kostum, rias karakter, serta tata musik/suara' },
+  { key: 'penghayatan', label: 'Penghayatan & Penyampaian Cerita', weight: 30, desc: 'Kualitas akting, vokal, ekspresi, dan kejelasan pesan drama ke penonton' },
+  { key: 'kelancaran', label: 'Kelancaran Pentas & Manajemen Cue', weight: 20, desc: 'Ketepatan pergantian adegan, transisi cue, dan kesiapan mengatasi kendala' },
+] as const;
 
 export const DIVISIONS: { id: DivisionType; color: string; badgeColor: string; description: string }[] = [
   { id: 'Pengurus Inti', color: '#D4AF37', badgeColor: 'bg-amber-100 text-amber-800 border-amber-300', description: 'Pimpinan Produksi, Sekretaris, Bendahara' },
