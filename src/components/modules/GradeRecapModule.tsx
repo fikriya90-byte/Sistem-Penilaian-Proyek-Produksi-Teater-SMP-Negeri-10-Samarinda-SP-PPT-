@@ -31,10 +31,15 @@ import { exportMultiSheetXLSX } from '../../utils/exportXLSX';
 import {
   computeStudentAccumulation,
   extractGroupPerformanceScore,
+  getPerformanceRubricBreakdown,
   isGroupPerformanceAssessment,
   resolveAccumulationWeights,
   StudentAccumulationSummary,
 } from '../../core/gradingEngine';
+import {
+  exportClassRecapSummariesXLSX,
+  fetchAllClassRecapSummaries,
+} from '../../core/allClassRecap';
 import { AccumulationBreakdownCard } from '../common/AccumulationBreakdownCard';
 
 type AssessorCategory = 'GURU' | 'ATASAN' | 'REKAN' | 'BAWAHAN';
@@ -188,6 +193,7 @@ export const GradeRecapModule: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [filterDivisi, setFilterDivisi] = useState<string>('ALL');
   const [filterPredikat, setFilterPredikat] = useState<string>('ALL');
+  const [sortBy, setSortBy] = useState<'name_asc' | 'score_desc'>('name_asc');
   const [expandedStudentId, setExpandedStudentId] = useState<string | null>(null);
 
   // ✅ Status & konfigurasi Apps Script (Google Sheet)
@@ -199,6 +205,7 @@ export const GradeRecapModule: React.FC = () => {
   const [sheetSyncing, setSheetSyncing] = useState(false);
   const [sheetError, setSheetError] = useState<string | null>(null);
   const [lastSheetSync, setLastSheetSync] = useState<string | null>(null);
+  const [exportingAllClasses, setExportingAllClasses] = useState(false);
 
   // ✅ Auto-expand untuk siswa
   useEffect(() => {
@@ -445,9 +452,9 @@ export const GradeRecapModule: React.FC = () => {
     });
   }, [users, assessments, stageConfig, weightsConfig, sessions, attRecords, deadlines, submissions, userIdsSet, duplicateNamesSet]);
 
-  // Untuk staff: filter lengkap
+  // Untuk staff: filter lengkap + urut abjad atau nilai
   const filteredRecap = useMemo(() => {
-    return recapData.filter(r => {
+    const list = recapData.filter(r => {
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
         const matchName = r.user.displayName.toLowerCase().includes(q);
@@ -464,7 +471,13 @@ export const GradeRecapModule: React.FC = () => {
       }
       return true;
     });
-  }, [recapData, searchQuery, filterDivisi, filterPredikat]);
+    if (sortBy === 'name_asc') {
+      return [...list].sort((a, b) =>
+        (a.user.displayName || '').localeCompare(b.user.displayName || '', 'id', { sensitivity: 'base' })
+      );
+    }
+    return list;
+  }, [recapData, searchQuery, filterDivisi, filterPredikat, sortBy]);
 
   // ✅ Untuk siswa: hanya dirinya sendiri
   const visibleRecap = useMemo(() => {
@@ -632,6 +645,7 @@ export const GradeRecapModule: React.FC = () => {
       }
 
       // ══════════════ MODE STAFF: 8 sheet lengkap ══════════════
+      const gpRubricBreakdown = getPerformanceRubricBreakdown(groupPerformanceData.rubric);
       const sheetRingkasan = {
         name: 'Ringkasan',
         headers: ['Metrik', 'Nilai'],
@@ -640,6 +654,9 @@ export const GradeRecapModule: React.FC = () => {
           ['Tahun Ajaran', activeClass?.academicYear || '2025/2026'],
           ['Mode Perhitungan', 'AKUMULASI 5 KOMPONEN (4 Tahap + Nilai Pertunjukan Kelompok)'],
           ['Nilai Pertunjukan Kelompok', groupPerformanceData.score ?? 'Belum Dinilai'],
+          ...(gpRubricBreakdown.hasAnyAspect
+            ? gpRubricBreakdown.items.map(it => [`  • ${it.label} (${it.maxPoints})`, it.points ?? '-'])
+            : []),
           ['', ''],
           ['Total Siswa', users.length],
           ['Siswa Sudah Dinilai', classStats.totalWithScore],
@@ -665,10 +682,15 @@ export const GradeRecapModule: React.FC = () => {
         ],
       };
 
+      const classLabel = activeClass?.name || '-';
+      const exportRows = [...filteredRecap].sort((a, b) =>
+        (a.user.displayName || '').localeCompare(b.user.displayName || '', 'id', { sensitivity: 'base' })
+      );
+
       const sheetNilaiAkhir = {
         name: 'Nilai Akhir',
         headers: [
-          'No', 'Nama', 'Peran', 'Divisi',
+          'No', 'Nama', 'Kelas', 'Peran', 'Divisi',
           `Persiapan (${w.PERSIAPAN}%)`,
           `Pelaksanaan (${w.PELAKSANAAN}%)`,
           `Proses Pentas (${w.PERTUNJUKAN}%)`,
@@ -676,9 +698,10 @@ export const GradeRecapModule: React.FC = () => {
           `Nilai Pertunjukan (${w.NILAI_PERTUNJUKAN}%)`,
           'NILAI AKHIR', 'Predikat', 'Keterangan', 'Bobot Terisi', 'Komponen Terisi',
         ],
-        rows: filteredRecap.map((r, i) => [
+        rows: exportRows.map((r, i) => [
           i + 1,
           r.user.displayName,
+          classLabel,
           r.user.role,
           r.user.divisionName || '-',
           r.perStage.PERSIAPAN.stageScore ?? '-',
@@ -697,7 +720,7 @@ export const GradeRecapModule: React.FC = () => {
       const sheetKontribusi = {
         name: 'Kontribusi Per Komponen',
         headers: [
-          'Nama', 'Peran',
+          'Nama', 'Kelas', 'Peran',
           'Persiapan (Nilai)', 'Persiapan (Kontribusi)', 'Persiapan (Bobot)',
           'Pelaksanaan (Nilai)', 'Pelaksanaan (Kontribusi)', 'Pelaksanaan (Bobot)',
           'Proses Pentas (Nilai)', 'Proses Pentas (Kontribusi)', 'Proses Pentas (Bobot)',
@@ -705,8 +728,8 @@ export const GradeRecapModule: React.FC = () => {
           'Nilai Pertunjukan (Nilai)', 'Nilai Pertunjukan (Kontribusi)', 'Nilai Pertunjukan (Bobot)',
           'TOTAL AKUMULASI',
         ],
-        rows: filteredRecap.map(r => {
-          const row: (string | number)[] = [r.user.displayName, r.user.role];
+        rows: exportRows.map(r => {
+          const row: (string | number)[] = [r.user.displayName, classLabel, r.user.role];
           STAGES.forEach(s => {
             const d = r.perStage[s.id];
             row.push(
@@ -725,7 +748,7 @@ export const GradeRecapModule: React.FC = () => {
         }),
       };
 
-      const sheetKategoriHeaders: string[] = ['Nama', 'Peran'];
+      const sheetKategoriHeaders: string[] = ['Nama', 'Kelas', 'Peran'];
       STAGES.forEach(s => {
         sheetKategoriHeaders.push(
           `${STAGE_LABEL[s.id]} - Guru`,
@@ -737,8 +760,8 @@ export const GradeRecapModule: React.FC = () => {
       const sheetKategori = {
         name: 'Rincian Kategori',
         headers: sheetKategoriHeaders,
-        rows: filteredRecap.map(r => {
-          const row: (string | number)[] = [r.user.displayName, r.user.role];
+        rows: exportRows.map(r => {
+          const row: (string | number)[] = [r.user.displayName, classLabel, r.user.role];
           STAGES.forEach(s => {
             const d = r.perStage[s.id];
             row.push(
@@ -752,7 +775,7 @@ export const GradeRecapModule: React.FC = () => {
         }),
       };
 
-      const sheetKehadiranHeaders: string[] = ['Nama', 'Peran'];
+      const sheetKehadiranHeaders: string[] = ['Nama', 'Kelas', 'Peran'];
       STAGES.forEach(s => {
         sheetKehadiranHeaders.push(
           `${STAGE_LABEL[s.id]} - Hadir`,
@@ -765,8 +788,8 @@ export const GradeRecapModule: React.FC = () => {
       const sheetKehadiran = {
         name: 'Kehadiran',
         headers: sheetKehadiranHeaders,
-        rows: filteredRecap.map(r => {
-          const row: (string | number)[] = [r.user.displayName, r.user.role];
+        rows: exportRows.map(r => {
+          const row: (string | number)[] = [r.user.displayName, classLabel, r.user.role];
           STAGES.forEach(s => {
             const a = r.perStage[s.id].attendance;
             row.push(a.hadir, a.izin, a.sakit, a.alpa, `${a.pct}%`);
@@ -775,7 +798,7 @@ export const GradeRecapModule: React.FC = () => {
         }),
       };
 
-      const sheetTugasHeaders: string[] = ['Nama', 'Peran'];
+      const sheetTugasHeaders: string[] = ['Nama', 'Kelas', 'Peran'];
       STAGES.forEach(s => {
         sheetTugasHeaders.push(
           `${STAGE_LABEL[s.id]} - Tepat`,
@@ -787,8 +810,8 @@ export const GradeRecapModule: React.FC = () => {
       const sheetTugas = {
         name: 'Ketepatan Tugas',
         headers: sheetTugasHeaders,
-        rows: filteredRecap.map(r => {
-          const row: (string | number)[] = [r.user.displayName, r.user.role];
+        rows: exportRows.map(r => {
+          const row: (string | number)[] = [r.user.displayName, classLabel, r.user.role];
           STAGES.forEach(s => {
             const t = r.perStage[s.id].task;
             row.push(t.tepatWaktu, t.terlambat, t.belum, `${t.pctOnTime}%`);
@@ -849,10 +872,31 @@ export const GradeRecapModule: React.FC = () => {
         [sheetRingkasan, sheetNilaiAkhir, sheetKontribusi, sheetKategori, sheetKehadiran, sheetTugas, sheetKomentar, sheetDivisi]
       );
 
-      showToast(`✅ Rekap lengkap 8 sheet berhasil di-export!`, 'success');
+      showToast(`✅ Rekap lengkap 8 sheet (urut abjad A–Z) berhasil di-export!`, 'success');
     } catch (err: any) {
       showToast('Gagal export: ' + (err?.message || 'Unknown'), 'error');
       console.error(err);
+    }
+  };
+
+  const handleExportAllClassesXLSX = async () => {
+    if (isStudent || classes.length === 0) return;
+    setExportingAllClasses(true);
+    try {
+      const { summaries } = await fetchAllClassRecapSummaries(classes, { forceRefresh: true });
+      if (summaries.length === 0) {
+        showToast('Belum ada kelas untuk diekspor.', 'warning');
+        return;
+      }
+      const res = exportClassRecapSummariesXLSX(summaries, 'all');
+      showToast(
+        `✅ Berhasil export nilai ${res.classCount} kelas (${res.sheetCount} sheet, urut kelas & abjad nama A–Z)!`,
+        'success'
+      );
+    } catch (err: any) {
+      showToast('Gagal export semua kelas: ' + (err?.message || 'Unknown'), 'error');
+    } finally {
+      setExportingAllClasses(false);
     }
   };
 
@@ -1191,8 +1235,20 @@ export const GradeRecapModule: React.FC = () => {
             <button onClick={handleExportXLSX}
               className="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-bold text-xs flex items-center gap-2 shadow-lg">
               <FileSpreadsheet className="w-4 h-4" />
-              {isStudent ? 'Unduh Rapor (Excel)' : 'Export XLSX (8 Sheet)'}
+              {isStudent ? 'Unduh Rapor (Excel)' : 'Export Kelas Ini (A–Z)'}
             </button>
+            {!isStudent && classes.length > 1 && (
+              <button
+                type="button"
+                onClick={handleExportAllClassesXLSX}
+                disabled={exportingAllClasses}
+                className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs flex items-center gap-2 shadow-lg disabled:opacity-50"
+                title="Ekspor seluruh nilai semua kelas; setiap kelas diurutkan berdasarkan abjad nama (A–Z)"
+              >
+                <FileSpreadsheet className="w-4 h-4" />
+                {exportingAllClasses ? 'Menyiapkan...' : `Export Semua Kelas (${classes.length})`}
+              </button>
+            )}
             <button onClick={handlePrint}
               className="px-4 py-2.5 rounded-xl bg-white text-indigo-900 hover:bg-indigo-50 font-bold text-xs flex items-center gap-2 shadow-lg">
               <Printer className="w-4 h-4" /> Cetak / PDF
@@ -1337,6 +1393,11 @@ export const GradeRecapModule: React.FC = () => {
             <option value="D">D (60-69)</option>
             <option value="E">E (&lt;60)</option>
             <option value="NONE">Belum Dinilai</option>
+          </select>
+          <select value={sortBy} onChange={(e) => setSortBy(e.target.value as 'name_asc' | 'score_desc')}
+            className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-white">
+            <option value="name_asc">Urut: Abjad Nama (A–Z)</option>
+            <option value="score_desc">Urut: Nilai Tertinggi</option>
           </select>
         </div>
       )}

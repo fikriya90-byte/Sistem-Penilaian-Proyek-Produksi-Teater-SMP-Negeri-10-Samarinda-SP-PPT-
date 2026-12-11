@@ -1,6 +1,13 @@
 // src/services/autoScoreService.ts
 import { AttendanceRecord, AttendanceSession, DeadlineSubmission, ProductionStage, TaskItem, UserProfile, AssessmentRecord } from '../core/types';
-import { ASSESSOR_WEIGHTS, normalizeUserRole, STAGES, ASSESSMENT_MATRIX } from '../core/constants';
+import {
+  ASSESSMENT_MATRIX,
+  ASSESSOR_WEIGHTS,
+  STAGES,
+  isTeacherAssessorRole,
+  isTeacherExemptFromGradingRole,
+  normalizeUserRole,
+} from '../core/constants';
 
 // =====================================================
 // 0. BOBOT NILAI AKHIR (skala 100, total harus = 100)
@@ -237,7 +244,9 @@ export function getGroupCategoryKey(targetRole: string, assessorRole: string): s
   const t = normalizeUserRole(targetRole);
   const a = normalizeUserRole(assessorRole);
 
-  if (a === 'Guru Pengampu' || a === 'Admin' || a === 'Super Admin') return TEACHER_GROUP;
+  if (isTeacherAssessorRole(a)) {
+    return isTeacherExemptFromGradingRole(t) ? 'EXCLUDED' : TEACHER_GROUP;
+  }
 
   const matrix = ASSESSMENT_MATRIX[t] || [];
   for (const rel of matrix) {
@@ -363,6 +372,7 @@ export function calculateStudentFinalGrade(
       if (w <= 0) continue;
       // Nilai pertunjukan guru dihitung terpisah di bawah.
       if (groupKey === PERFORMANCE_KEY) continue;
+      if (groupKey === TEACHER_GROUP && isTeacherExemptFromGradingRole(targetRole)) continue;
       // Di tahap PERTUNJUKAN, form guru digantikan nilai pertunjukan khusus guru (hindari dobel).
       if (isPertunjukan && groupKey === TEACHER_GROUP) continue;
 

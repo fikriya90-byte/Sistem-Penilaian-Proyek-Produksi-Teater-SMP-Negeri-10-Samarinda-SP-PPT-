@@ -6,7 +6,12 @@ import {
   Bot, Target, Link2, Folder, ExternalLink, HelpCircle, CheckCircle2, XCircle
 } from 'lucide-react';
 import { useAuth } from '../../core/authContext';
-import { ASSESSOR_WEIGHTS, AssessorWeightConfig, DEFAULT_ACCUMULATION_WEIGHTS } from '../../core/constants';
+import {
+  ASSESSOR_WEIGHTS,
+  AssessorWeightConfig,
+  DEFAULT_ACCUMULATION_WEIGHTS,
+  isTeacherExemptFromGradingRole,
+} from '../../core/constants';
 import { recordAuditLog, updateUserProfile } from '../../services/firestoreService';
 import {
   getSheetBackupUrl, loadSharedSheetBackupUrl, saveSheetBackupUrl,
@@ -77,7 +82,9 @@ export const SettingsModule: React.FC = () => {
   const [weights, setWeights] = useState<Record<string, AssessorWeightConfig>>(() => {
     const initial: Record<string, AssessorWeightConfig> = {};
     ROLE_KEYS.forEach(k => {
-      initial[k] = { ...(ASSESSOR_WEIGHTS[k]?.REGULAR || { GURU: 0, ATASAN: 50, REKAN: 50, BAWAHAN: 0 }) };
+      const base = { ...(ASSESSOR_WEIGHTS[k]?.REGULAR || { GURU: 0, ATASAN: 50, REKAN: 50, BAWAHAN: 0 }) };
+      if (isTeacherExemptFromGradingRole(k)) delete base.GURU;
+      initial[k] = base;
     });
     return initial;
   });
@@ -90,8 +97,9 @@ export const SettingsModule: React.FC = () => {
 
   const [isResetting, setIsResetting] = useState(false);
   const totalStageWeight = weightPersiapan + weightPelaksanaan + weightPertunjukan + weightPasca + weightNilaiPertunjukan;
-  const currentWeights = weights[selectedRole] || { GURU: 0, ATASAN: 50, REKAN: 50, BAWAHAN: 0 };
-  const totalAssessorWeight = currentWeights.GURU + currentWeights.ATASAN + currentWeights.REKAN + currentWeights.BAWAHAN;
+  const currentWeights = weights[selectedRole] || ASSESSOR_WEIGHTS[selectedRole]?.REGULAR || { ATASAN: 50, REKAN: 50 };
+  const currentWeightEntries = Object.entries(currentWeights).filter(([k]) => !(isTeacherExemptFromGradingRole(selectedRole) && k === 'GURU'));
+  const totalAssessorWeight = currentWeightEntries.reduce((sum, [, val]) => sum + (Number(val) || 0), 0);
 
   // STATE UNTUK LINK DRIVE
   const [driveLinks, setDriveLinks] = useState<Record<string, string>>({});
@@ -119,7 +127,17 @@ export const SettingsModule: React.FC = () => {
         const snap = await getDoc(ref);
         if (snap.exists()) {
           const docData = snap.data();
-          if (docData.weights) setWeights(prev => ({ ...prev, ...docData.weights }));
+          if (docData.weights) {
+            setWeights(prev => {
+              const merged = { ...prev, ...docData.weights };
+              ROLE_KEYS.forEach(k => {
+                if (isTeacherExemptFromGradingRole(k) && merged[k] && Number(merged[k].GURU) > 0) {
+                  merged[k] = { ...(ASSESSOR_WEIGHTS[k]?.REGULAR || {}) };
+                }
+              });
+              return merged;
+            });
+          }
           const sw = docData.stageWeights;
           if (sw && typeof sw === 'object') {
             const p1 = Number(sw.PERSIAPAN);
@@ -204,8 +222,10 @@ export const SettingsModule: React.FC = () => {
   const handleSaveWeights = async () => {
     if (!activeClass) return;
     for (const role of ROLE_KEYS) {
-      const w = weights[role];
-      const total = w.GURU + w.ATASAN + w.REKAN + w.BAWAHAN;
+      const w = weights[role] || {};
+      const total = Object.entries(w)
+        .filter(([k]) => !(isTeacherExemptFromGradingRole(role) && k === 'GURU'))
+        .reduce((acc, [, v]) => acc + (Number(v) || 0), 0);
       if (total !== 100) {
         showToast(`Total bobot untuk ${role} harus 100% (saat ini ${total}%).`, 'error');
         setSelectedRole(role);
@@ -309,7 +329,8 @@ export const SettingsModule: React.FC = () => {
     } catch (err: any) { showToast('Gagal reset: ' + err.message, 'error'); } finally { setIsResetting(false); }
   };
 
-  const updateWeightField = (role: string, field: 'GURU' | 'ATASAN' | 'REKAN' | 'BAWAHAN', value: number) => {
+  const updateWeightField = (role: string, field: string, value: number) => {
+    if (isTeacherExemptFromGradingRole(role) && field === 'GURU') return;
     setWeights(prev => ({ ...prev, [role]: { ...prev[role], [field]: value } }));
   };
 
@@ -394,11 +415,16 @@ export const SettingsModule: React.FC = () => {
                 {ROLE_KEYS.map(r => <option key={r} value={r}>{r}</option>)}
               </select>
               <div className={`text-xs font-bold mb-2 ${totalAssessorWeight === 100 ? 'text-emerald-600' : 'text-rose-600'}`}>Total: {totalAssessorWeight}% {totalAssessorWeight === 100 ? '✓' : '(Harus 100%)'}</div>
-              <div className="grid grid-cols-4 gap-2">
-                {['GURU', 'ATASAN', 'REKAN', 'BAWAHAN'].map(cat => (
-                  <div key={cat} className={`p-2 rounded-xl border text-center ${cat === 'GURU' ? 'bg-amber-50 border-amber-200' : cat === 'ATASAN' ? 'bg-blue-50 border-blue-200' : cat === 'REKAN' ? 'bg-emerald-50 border-emerald-200' : 'bg-purple-50 border-purple-200'}`}>
-                    <label className={`block text-[10px] font-bold ${cat === 'GURU' ? 'text-amber-700' : cat === 'ATASAN' ? 'text-blue-700' : cat === 'REKAN' ? 'text-emerald-700' : 'text-purple-700'}`}>{cat}</label>
-                    <input type="number" min="0" max="100" value={currentWeights[cat as keyof AssessorWeightConfig]} onChange={(e) => updateWeightField(selectedRole, cat as any, parseInt(e.target.value) || 0)} className="w-full text-center text-sm font-black font-mono mt-1 bg-transparent text-slate-900" />
+              {isTeacherExemptFromGradingRole(selectedRole) && (
+                <p className="text-[10px] text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 rounded-lg px-2.5 py-1.5 mb-2 font-semibold">
+                  Penilaian individu dari Guru untuk peran {selectedRole} ditiadakan — bobot dihitung 100% dari penilai antarperan.
+                </p>
+              )}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {currentWeightEntries.map(([cat, val]) => (
+                  <div key={cat} className={`p-2 rounded-xl border text-center ${cat === 'GURU' ? 'bg-amber-50 border-amber-200' : cat === 'BAWAHAN' || cat === 'ANGGOTA' ? 'bg-purple-50 border-purple-200' : cat === 'REKAN' || cat === 'SESAMA_PEMERAN' || cat === 'PEMERAN' ? 'bg-emerald-50 border-emerald-200' : 'bg-blue-50 border-blue-200'}`}>
+                    <label className="block text-[10px] font-bold text-slate-700 truncate">{cat}</label>
+                    <input type="number" min="0" max="100" value={Number(val) || 0} onChange={(e) => updateWeightField(selectedRole, cat, parseInt(e.target.value) || 0)} className="w-full text-center text-sm font-black font-mono mt-1 bg-transparent text-slate-900" />
                   </div>
                 ))}
               </div>

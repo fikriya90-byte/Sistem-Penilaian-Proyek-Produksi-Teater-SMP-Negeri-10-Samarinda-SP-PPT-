@@ -46,10 +46,36 @@ export const DEFAULT_ACCUMULATION_WEIGHTS = {
 } as const;
 
 export const PERFORMANCE_GROUP_RUBRIC = [
-  { key: 'kekompakan', label: 'Kekompakan & Harmonisasi Tim', weight: 25, desc: 'Kerja sama antardivisi, koordinasi panggung & kru selama pertunjukan' },
-  { key: 'artistik', label: 'Kualitas Artistik & Tata Teknis', weight: 25, desc: 'Tata panggung, properti, kostum, rias karakter, serta tata musik/suara' },
-  { key: 'penghayatan', label: 'Penghayatan & Penyampaian Cerita', weight: 30, desc: 'Kualitas akting, vokal, ekspresi, dan kejelasan pesan drama ke penonton' },
-  { key: 'kelancaran', label: 'Kelancaran Pentas & Manajemen Cue', weight: 20, desc: 'Ketepatan pergantian adegan, transisi cue, dan kesiapan mengatasi kendala' },
+  {
+    key: 'keaktoran',
+    label: 'Keaktoran & Bahasa',
+    weight: 30,
+    desc: 'Penghayatan karakter, artikulasi, vokal, ekspresi, dan bahasa panggung',
+  },
+  {
+    key: 'sutradaraBlocking',
+    label: 'Sutradara, Blocking & Transisi',
+    weight: 25,
+    desc: 'Pengaturan adegan, komposisi blocking, tempo alur, dan kelancaran transisi',
+  },
+  {
+    key: 'artistikBusana',
+    label: 'Artistik & Busana',
+    weight: 20,
+    desc: 'Tata panggung, properti, tata rias karakter, serta kesesuaian busana',
+  },
+  {
+    key: 'musikSuasana',
+    label: 'Musik & Suasana',
+    weight: 15,
+    desc: 'Ilustrasi musik, efek suara, ketepatan cue audio, dan atmosfer pementasan',
+  },
+  {
+    key: 'kreativitasKompak',
+    label: 'Kreativitas & Kompak',
+    weight: 10,
+    desc: 'Orisinalitas garapan pertunjukan serta kekompakan tim panggung & kru',
+  },
 ] as const;
 
 export const DIVISIONS: { id: DivisionType; color: string; badgeColor: string; description: string }[] = [
@@ -140,9 +166,20 @@ export const INDICATORS: Record<string, Record<string, { id: string, text: strin
   }
 };
 
+export const TEACHER_EXEMPT_INDIVIDUAL_ROLES = ['Sutradara', 'Pimpinan Produksi'] as const;
+
+export function isTeacherAssessorRole(assessorRole: string | undefined | null): boolean {
+  const norm = normalizeUserRole(assessorRole);
+  return norm === 'Guru Pengampu' || norm === 'Guru Pembina' || norm === 'Admin' || norm === 'Super Admin';
+}
+
+export function isTeacherExemptFromGradingRole(targetRole: string | undefined | null): boolean {
+  const norm = normalizeUserRole(targetRole);
+  return norm === 'Sutradara' || norm === 'Pimpinan Produksi';
+}
+
 export const ASSESSMENT_MATRIX: Record<string, { category: string, roles: string[] }[]> = {
   'Pimpinan Produksi': [
-    { category: 'GURU', roles: ['Guru Pengampu'] },
     { category: 'BAWAHAN', roles: ['Sekretaris', 'Bendahara', 'Koordinator Publikasi', 'Koordinator Perlengkapan'] },
     { category: 'SUTRADARA', roles: ['Sutradara'] },
     { category: 'ASISTEN', roles: ['Asisten Sutradara'] }
@@ -152,7 +189,6 @@ export const ASSESSMENT_MATRIX: Record<string, { category: string, roles: string
   'Koordinator Publikasi': [ { category: 'PIMPROD', roles: ['Pimpinan Produksi'] }, { category: 'ANGGOTA', roles: ['Anggota Publikasi'] } ],
   'Koordinator Perlengkapan': [ { category: 'PIMPROD', roles: ['Pimpinan Produksi'] }, { category: 'ANGGOTA', roles: ['Anggota Perlengkapan'] } ],
   'Sutradara': [
-    { category: 'GURU', roles: ['Guru Pengampu'] },
     { category: 'KOORDINATOR', roles: ['Koordinator Tata Panggung', 'Koordinator Tata Busana', 'Koordinator Tata Rias', 'Koordinator Tata Musik'] },
     { category: 'PEMERAN', roles: ['Pemeran'] },
     { category: 'ASISTEN', roles: ['Asisten Sutradara'] }
@@ -172,12 +208,12 @@ export const ASSESSMENT_MATRIX: Record<string, { category: string, roles: string
 };
 
 export const ASSESSOR_WEIGHTS: Record<string, { REGULAR: Record<string, number>, PERTUNJUKAN: Record<string, number> }> = {
-  'Pimpinan Produksi': { REGULAR: { GURU: 40, BAWAHAN: 30, SUTRADARA: 15, ASISTEN: 15 }, PERTUNJUKAN: { PENAMPILAN_GURU: 40, BAWAHAN: 30, SUTRADARA: 15, ASISTEN: 15 } },
+  'Pimpinan Produksi': { REGULAR: { BAWAHAN: 50, SUTRADARA: 25, ASISTEN: 25 }, PERTUNJUKAN: { PENAMPILAN_GURU: 40, BAWAHAN: 30, SUTRADARA: 15, ASISTEN: 15 } },
   'Sekretaris': { REGULAR: { PIMPROD: 100 }, PERTUNJUKAN: { PENAMPILAN_GURU: 40, PIMPROD: 60 } },
   'Bendahara': { REGULAR: { PIMPROD: 100 }, PERTUNJUKAN: { PENAMPILAN_GURU: 40, PIMPROD: 60 } },
   'Koordinator Publikasi': { REGULAR: { PIMPROD: 50, ANGGOTA: 50 }, PERTUNJUKAN: { PENAMPILAN_GURU: 40, PIMPROD: 30, ANGGOTA: 30 } },
   'Koordinator Perlengkapan': { REGULAR: { PIMPROD: 50, ANGGOTA: 50 }, PERTUNJUKAN: { PENAMPILAN_GURU: 40, PIMPROD: 30, ANGGOTA: 30 } },
-  'Sutradara': { REGULAR: { GURU: 40, KOORDINATOR: 25, PEMERAN: 20, ASISTEN: 15 }, PERTUNJUKAN: { PENAMPILAN_GURU: 40, KOORDINATOR: 20, PEMERAN: 20, ASISTEN: 20 } },
+  'Sutradara': { REGULAR: { KOORDINATOR: 40, PEMERAN: 35, ASISTEN: 25 }, PERTUNJUKAN: { PENAMPILAN_GURU: 40, KOORDINATOR: 20, PEMERAN: 20, ASISTEN: 20 } },
   'Asisten Sutradara': { REGULAR: { SUTRADARA: 50, PEMERAN: 50 }, PERTUNJUKAN: { PENAMPILAN_GURU: 40, SUTRADARA: 30, PEMERAN: 30 } },
   'Koordinator Tata Panggung': { REGULAR: { SUTRADARA: 50, ANGGOTA: 50 }, PERTUNJUKAN: { PENAMPILAN_GURU: 40, SUTRADARA: 20, ANGGOTA: 20, PEMERAN: 20 } },
   'Koordinator Tata Busana': { REGULAR: { SUTRADARA: 50, ANGGOTA: 50 }, PERTUNJUKAN: { PENAMPILAN_GURU: 40, SUTRADARA: 20, ANGGOTA: 20, PEMERAN: 20 } },
@@ -292,6 +328,9 @@ export function isPemeranRole(role: string | undefined | null): boolean {
 
 /** Apakah peran penilai (assessorRole) boleh menilai target dengan peran targetRole. */
 export function canRoleAssessTarget(targetRole: string | undefined | null, assessorRole: string | undefined | null): boolean {
+  if (isTeacherAssessorRole(assessorRole) && isTeacherExemptFromGradingRole(targetRole)) {
+    return false;
+  }
   const assessor = normalizeUserRole(assessorRole);
   return getAssessmentMatrix(targetRole).some(rel => rel.roles.includes(assessor));
 }

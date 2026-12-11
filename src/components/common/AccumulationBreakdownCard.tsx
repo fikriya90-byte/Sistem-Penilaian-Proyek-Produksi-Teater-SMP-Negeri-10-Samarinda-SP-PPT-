@@ -5,6 +5,7 @@ import {
 import {
   AccumulationComponentDetail,
   StudentAccumulationSummary,
+  getPerformanceRubricBreakdown,
   getRole360WeightBreakdown,
 } from '../../core/gradingEngine';
 
@@ -246,36 +247,68 @@ export const AccumulationBreakdownCard: React.FC<AccumulationBreakdownCardProps>
       </div>
 
       {/* Highlight Nilai Pertunjukan Kelompok */}
-      <div className="p-4 rounded-2xl bg-gradient-to-r from-fuchsia-50 via-purple-50 to-indigo-50 dark:from-fuchsia-500/10 dark:via-purple-500/10 dark:to-indigo-500/10 border border-fuchsia-200 dark:border-fuchsia-500/30 space-y-2">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Sparkles className="w-4 h-4 text-fuchsia-600 dark:text-fuchsia-400 shrink-0" />
-            <span className="text-xs font-black text-fuchsia-950 dark:text-fuchsia-200">
-              Nilai Pertunjukan Kelompok (Porsi {groupComp?.weightPct ?? 35}% dari Nilai Akhir)
-            </span>
-          </div>
-          <div className="flex items-center gap-2 font-mono text-xs">
-            <span className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-fuchsia-200 dark:border-fuchsia-500/30 font-black text-fuchsia-700 dark:text-fuchsia-300">
-              Skor Kelompok: {groupPerformance.score !== null ? groupPerformance.score.toFixed(1) : 'Belum Dinilai'}
-            </span>
-            {groupPerformance.score !== null && groupComp && (
-              <span className="px-2.5 py-1 rounded-lg bg-fuchsia-600 text-white font-black">
-                +{groupComp.contribution.toFixed(2)} poin
-              </span>
+      {(() => {
+        const rubricBreakdown = getPerformanceRubricBreakdown(groupPerformance.rubric);
+        return (
+          <div className="p-4 rounded-2xl bg-gradient-to-r from-fuchsia-50 via-purple-50 to-indigo-50 dark:from-fuchsia-500/10 dark:via-purple-500/10 dark:to-indigo-500/10 border border-fuchsia-200 dark:border-fuchsia-500/30 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-fuchsia-600 dark:text-fuchsia-400 shrink-0" />
+                <span className="text-xs font-black text-fuchsia-950 dark:text-fuchsia-200">
+                  Nilai Pertunjukan Kelompok (Porsi {groupComp?.weightPct ?? 35}% dari Nilai Akhir)
+                </span>
+              </div>
+              <div className="flex items-center gap-2 font-mono text-xs tabular-nums">
+                <span className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-fuchsia-200 dark:border-fuchsia-500/30 font-black text-fuchsia-700 dark:text-fuchsia-300">
+                  Skor Kelompok: {groupPerformance.score !== null ? groupPerformance.score.toFixed(1) : 'Belum Dinilai'}
+                </span>
+                {groupPerformance.score !== null && groupComp && (
+                  <span className="px-2.5 py-1 rounded-lg bg-fuchsia-600 text-white font-black">
+                    +{groupComp.contribution.toFixed(2)} poin
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {rubricBreakdown.hasAnyAspect && (
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+                {rubricBreakdown.items.map(it => (
+                  <div
+                    key={it.key}
+                    className="p-2 rounded-xl bg-white/85 dark:bg-slate-900/80 border border-fuchsia-200/80 dark:border-fuchsia-500/25"
+                  >
+                    <p className="text-[10px] font-bold text-slate-600 dark:text-slate-300 leading-tight">
+                      {it.label}
+                    </p>
+                    <p className="text-xs font-black font-mono tabular-nums text-fuchsia-700 dark:text-fuchsia-300 mt-1">
+                      {it.points !== null ? it.points : '-'}
+                      <span className="text-[10px] font-semibold text-slate-400"> / {it.maxPoints}</span>
+                    </p>
+                  </div>
+                ))}
+                <div className="p-2 rounded-xl bg-fuchsia-600 text-white flex flex-col justify-between">
+                  <p className="text-[10px] font-bold text-fuchsia-100 leading-tight">Total Rubrik</p>
+                  <p className="text-sm font-black font-mono tabular-nums mt-1">
+                    {rubricBreakdown.totalPoints !== null ? rubricBreakdown.totalPoints.toFixed(1) : '-'}
+                    <span className="text-[10px] font-semibold text-fuchsia-200"> / 100</span>
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {groupPerformance.comment ? (
+              <p className="text-[11px] text-fuchsia-900 dark:text-fuchsia-200 flex items-start gap-1.5 italic">
+                <MessageSquare className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                <span>Catatan Guru Pertunjukan: &ldquo;{groupPerformance.comment}&rdquo;</span>
+              </p>
+            ) : (
+              <p className="text-[10px] text-fuchsia-800/80 dark:text-fuchsia-300/80">
+                Nilai ini diberikan oleh Guru Pengampu untuk seluruh tim produksi &amp; pemeran berdasarkan pementasan kelas.
+              </p>
             )}
           </div>
-        </div>
-        {groupPerformance.comment ? (
-          <p className="text-[11px] text-fuchsia-900 dark:text-fuchsia-200 flex items-start gap-1.5 italic">
-            <MessageSquare className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-            <span>Catatan Guru Pertunjukan: &ldquo;{groupPerformance.comment}&rdquo;</span>
-          </p>
-        ) : (
-          <p className="text-[10px] text-fuchsia-800/80 dark:text-fuchsia-300/80">
-            Nilai ini diberikan oleh Guru Pengampu untuk seluruh tim produksi &amp; pemeran berdasarkan pementasan kelas.
-          </p>
-        )}
-      </div>
+        );
+      })()}
 
       {/* Kontribusi Penilai 360° per Peran */}
       {role360Plan.length > 0 && (

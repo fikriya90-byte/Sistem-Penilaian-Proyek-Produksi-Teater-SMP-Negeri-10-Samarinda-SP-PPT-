@@ -5,6 +5,8 @@ import {
   PERFORMANCE_GROUP_RUBRIC,
   STAGES,
   getPredikat,
+  isTeacherAssessorRole,
+  isTeacherExemptFromGradingRole,
   normalizeUserRole,
 } from './constants';
 import { inferAssessorCategory } from './sheetBackup';
@@ -27,7 +29,16 @@ export interface AccumulationWeights {
   NILAI_PERTUNJUKAN: number;
 }
 
+export type PerformanceRubricMode = 'points' | 'scale4';
+
 export interface PerformanceRubricScores {
+  mode?: PerformanceRubricMode;
+  keaktoran?: number;
+  sutradaraBlocking?: number;
+  artistikBusana?: number;
+  musikSuasana?: number;
+  kreativitasKompak?: number;
+  // Legacy 4-aspect keys preserved for backward compatibility
   kekompakan?: number;
   artistik?: number;
   penghayatan?: number;
@@ -123,10 +134,77 @@ export function resolveAccumulationWeights(weightsConfig?: any): AccumulationWei
   return { ...DEFAULT_ACCUMULATION_WEIGHTS };
 }
 
-export function computeRubricScore100(rubric: PerformanceRubricScores): number | null {
+const LEGACY_RUBRIC_WEIGHTS: Array<{ key: 'kekompakan' | 'artistik' | 'penghayatan' | 'kelancaran'; weight: number }> = [
+  { key: 'kekompakan', weight: 25 },
+  { key: 'artistik', weight: 25 },
+  { key: 'penghayatan', weight: 30 },
+  { key: 'kelancaran', weight: 20 },
+];
+
+export function detectPerformanceRubricMode(rubric?: PerformanceRubricScores | null): PerformanceRubricMode {
+  if (!rubric || typeof rubric !== 'object') return 'points';
+  if (rubric.mode === 'scale4') return 'scale4';
+  if (rubric.mode === 'points') return 'points';
+  const hasNew = PERFORMANCE_GROUP_RUBRIC.some(item => {
+    const v = Number(rubric[item.key]);
+    return Number.isFinite(v);
+  });
+  if (hasNew) {
+    // If all entered values are <= 4 and some > 0, still default to 'points' unless explicitly marked 'scale4',
+    // because 0..100 points can legitimately be <= 4 for low scores, while legacy records used old keys.
+    return 'points';
+  }
+  const hasLegacy = LEGACY_RUBRIC_WEIGHTS.some(item => Number.isFinite(Number(rubric[item.key])));
+  return hasLegacy ? 'scale4' : 'points';
+}
+
+export function computeRubricScore100(
+  rubric: PerformanceRubricScores,
+  explicitMode?: PerformanceRubricMode
+): number | null {
+  if (!rubric || typeof rubric !== 'object') return null;
+  const mode = explicitMode || detectPerformanceRubricMode(rubric);
+
+  const hasNewKeys = PERFORMANCE_GROUP_RUBRIC.some(item => {
+    const raw = rubric[item.key];
+    return raw !== undefined && raw !== null && Number.isFinite(Number(raw));
+  });
+
+  if (hasNewKeys) {
+    if (mode === 'scale4') {
+      let weighted = 0;
+      let wTotal = 0;
+      for (const item of PERFORMANCE_GROUP_RUBRIC) {
+        const val = Number(rubric[item.key]);
+        if (Number.isFinite(val) && val >= 1 && val <= 4) {
+          weighted += val * 25 * item.weight;
+          wTotal += item.weight;
+        }
+      }
+      if (wTotal === 0) return null;
+      return Math.round((weighted / wTotal) * 10) / 10;
+    }
+
+    // Direct point mode: sum of Keaktoran (30) + Sutradara (25) + Artistik (20) + Musik (15) + Kreativitas (10) = 100
+    let sum = 0;
+    let count = 0;
+    for (const item of PERFORMANCE_GROUP_RUBRIC) {
+      const raw = rubric[item.key];
+      if (raw === undefined || raw === null) continue;
+      const val = Number(raw);
+      if (Number.isFinite(val) && val >= 0) {
+        sum += Math.min(item.weight, Math.max(0, val));
+        count++;
+      }
+    }
+    if (count === 0) return null;
+    return Math.round(Math.min(100, sum) * 10) / 10;
+  }
+
+  // Fallback for legacy 4-key records (scale 1..4)
   let weighted = 0;
   let wTotal = 0;
-  for (const item of PERFORMANCE_GROUP_RUBRIC) {
+  for (const item of LEGACY_RUBRIC_WEIGHTS) {
     const val = Number(rubric[item.key]);
     if (Number.isFinite(val) && val >= 1 && val <= 4) {
       weighted += val * 25 * item.weight;
@@ -135,6 +213,63 @@ export function computeRubricScore100(rubric: PerformanceRubricScores): number |
   }
   if (wTotal === 0) return null;
   return Math.round((weighted / wTotal) * 10) / 10;
+}
+
+export interface PerformanceRubricBreakdownItem {
+  key: (typeof PERFORMANCE_GROUP_RUBRIC)[number]['key'];
+  label: string;
+  maxPoints: number;
+  points: number | null;
+  scale4Value: number | null;
+}
+
+export function getPerformanceRubricBreakdown(rubric?: PerformanceRubricScores | null): {
+  mode: PerformanceRubricMode;
+  items: PerformanceRubricBreakdownItem[];
+  totalPoints: number | null;
+  hasAnyAspect: boolean;
+} {
+  const safe = rubric && typeof rubric === 'object' ? rubric : {};
+  const mode = detectPerformanceRubricMode(safe);
+  const items: PerformanceRubricBreakdownItem[] = PERFORMANCE_GROUP_RUBRIC.map(item => {
+    const raw = safe[item.key];
+    const num = raw !== undefined && raw !== null ? Number(raw) : NaN;
+    if (!Number.isFinite(num)) {
+      return {
+        key: item.key,
+        label: item.label,
+        maxPoints: item.weight,
+        points: null,
+        scale4Value: null,
+      };
+    }
+    if (mode === 'scale4') {
+      const clampedScale = Math.min(4, Math.max(1, num));
+      const pts = Math.round(((clampedScale * 25) / 100) * item.weight * 10) / 10;
+      return {
+        key: item.key,
+        label: item.label,
+        maxPoints: item.weight,
+        points: pts,
+        scale4Value: clampedScale,
+      };
+    }
+    const clampedPts = Math.round(Math.min(item.weight, Math.max(0, num)) * 10) / 10;
+    return {
+      key: item.key,
+      label: item.label,
+      maxPoints: item.weight,
+      points: clampedPts,
+      scale4Value: null,
+    };
+  });
+
+  const hasAnyAspect = items.some(i => i.points !== null);
+  const totalPoints = hasAnyAspect
+    ? Math.round(items.reduce((acc, i) => acc + (i.points ?? 0), 0) * 10) / 10
+    : null;
+
+  return { mode, items, totalPoints, hasAnyAspect };
 }
 
 export function isGroupPerformanceAssessment(a: Partial<AssessmentRecord>): boolean {
@@ -195,7 +330,9 @@ export function extractGroupPerformanceScore(
 function getMatrixCategoryForWeight(targetRole: string, assessorRole: string): string {
   const t = normalizeUserRole(targetRole);
   const a = normalizeUserRole(assessorRole);
-  if (a === 'Guru Pengampu' || a === 'Guru Pembina' || a === 'Admin' || a === 'Super Admin') return 'GURU';
+  if (isTeacherAssessorRole(a)) {
+    return isTeacherExemptFromGradingRole(t) ? '' : 'GURU';
+  }
   const matrix = ASSESSMENT_MATRIX[t] || [];
   for (const rel of matrix) {
     if (rel.roles.includes(a)) return rel.category;
@@ -208,9 +345,10 @@ export function getRole360WeightBreakdown(
   customRoleWeights?: Record<string, number>
 ): Array<{ categoryKey: string; label: string; weightPct: number }> {
   const normRole = normalizeUserRole(studentRole);
-  const base = customRoleWeights || ASSESSOR_WEIGHTS[normRole]?.REGULAR || { GURU: 40, ATASAN: 30, REKAN: 30 };
+  const exemptTeacher = isTeacherExemptFromGradingRole(normRole);
+  const base = customRoleWeights || ASSESSOR_WEIGHTS[normRole]?.REGULAR || { ATASAN: 50, REKAN: 50 };
   const entries = Object.entries(base)
-    .filter(([k, w]) => k !== 'PENAMPILAN_GURU' && Number(w) > 0);
+    .filter(([k, w]) => k !== 'PENAMPILAN_GURU' && !(exemptTeacher && k === 'GURU') && Number(w) > 0);
   const sum = entries.reduce((acc, [, w]) => acc + Number(w), 0);
   if (sum <= 0) return [];
   return entries.map(([k, w]) => ({
@@ -273,6 +411,8 @@ export function computeStage360Score(
   };
   const byMatrixKey: Record<string, number[]> = {};
 
+  const exemptTeacher = isTeacherExemptFromGradingRole(studentRole);
+
   recs.forEach(r => {
     const scoreNum = Number(r.totalScore);
     if (!Number.isFinite(scoreNum)) return;
@@ -281,6 +421,9 @@ export function computeStage360Score(
       r.assessorRole || '',
       r.studentRole || studentRole
     );
+    if (exemptTeacher && (isTeacherAssessorRole(r.assessorRole) || cat === 'GURU')) {
+      return;
+    }
     if (byCat[cat]) byCat[cat].push(scoreNum);
 
     const mKey = getMatrixCategoryForWeight(studentRole, r.assessorRole || '') || cat;

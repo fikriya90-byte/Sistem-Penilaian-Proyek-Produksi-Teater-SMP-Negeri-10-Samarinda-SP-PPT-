@@ -25,7 +25,12 @@ import {
   assessmentLogicalKey,
   SheetDiagnosticsResult,
 } from '../../core/sheetBackup';
-import { exportMultiSheetXLSX, XLSXSheet } from '../../utils/exportXLSX';
+import {
+  ClassRecapSummary,
+  ClassStudentRow,
+  compareClassNamesNatural,
+  exportClassRecapSummariesXLSX,
+} from '../../core/allClassRecap';
 import { CacheKeys, getCached, isBrowserOnline, setCached } from '../../core/offlineCache';
 
 const RECAP_TTL_MS = 5 * 60 * 1000;
@@ -34,29 +39,6 @@ interface AllClassRecapSectionProps {
   classes: ClassRoom[];
   canConfigureSheet?: boolean;
   onOpenClassRecap?: (c: ClassRoom) => void;
-}
-
-interface ClassStudentRow {
-  student: UserProfile;
-  summary: StudentAccumulationSummary;
-}
-
-interface ClassRecapSummary {
-  classRoom: ClassRoom;
-  studentsCount: number;
-  gradedCount: number;
-  groupPerformanceScore: number | null;
-  avgAccumulated: number;
-  highest: number;
-  lowest: number;
-  distribution: { A: number; B: number; C: number; D: number; E: number; NONE: number };
-  firestoreCount: number;
-  sheetCount: number;
-  sheetOnlyPendingCount: number;
-  weights: AccumulationWeights;
-  studentRows: ClassStudentRow[];
-  fsAssessments: AssessmentRecord[];
-  matchedSheetRows: AssessmentRecord[];
 }
 
 const EXCLUDED_ROLES = ['Guru Pengampu', 'Guru Pembina', 'Admin', 'Super Admin'];
@@ -240,6 +222,8 @@ export const AllClassRecapSection: React.FC<AllClassRecapSectionProps> = ({
         })
       );
 
+      perClassResults.sort((a, b) => compareClassNamesNatural(a.classRoom, b.classRoom));
+
       setSummaries(perClassResults);
       setCached(CacheKeys.allClassRecap(), perClassResults);
       if (showFeedback) {
@@ -314,113 +298,20 @@ export const AllClassRecapSection: React.FC<AllClassRecapSectionProps> = ({
   };
 
   const handleExportClasses = (mode: 'selected' | 'all') => {
-    const targetSummaries = mode === 'all'
+    const rawTargets = mode === 'all'
       ? summaries
       : summaries.filter(s => selectedClassIds.includes(s.classRoom.id));
 
-    if (targetSummaries.length === 0) {
+    if (rawTargets.length === 0) {
       showToast('Pilih minimal 1 kelas terlebih dahulu untuk diekspor.', 'warning');
       return;
     }
 
-    const sheetRingkasanKelas: XLSXSheet = {
-      name: 'Ringkasan Antar Kelas',
-      headers: [
-        'Kelas', 'Kode Kelas', 'Jml Siswa', 'Sudah Dinilai',
-        'Nilai Pertunjukan Kelompok', 'Rata-rata Akumulasi', 'Tertinggi', 'Terendah',
-        'Predikat A', 'Predikat B', 'Predikat C', 'Predikat D', 'Predikat E', 'Belum',
-        'Data Firestore', 'Data Sheet',
-      ],
-      rows: targetSummaries.map(s => [
-        s.classRoom.name,
-        s.classRoom.code,
-        s.studentsCount,
-        s.gradedCount,
-        s.groupPerformanceScore ?? '-',
-        s.avgAccumulated,
-        s.highest,
-        s.lowest,
-        s.distribution.A,
-        s.distribution.B,
-        s.distribution.C,
-        s.distribution.D,
-        s.distribution.E,
-        s.distribution.NONE,
-        s.firestoreCount,
-        s.sheetCount,
-      ]),
-    };
-
-    const sheetGabunganSiswa: XLSXSheet = {
-      name: 'Rekap Semua Siswa',
-      headers: [
-        'Kelas', 'No', 'Nama Siswa', 'Peran', 'Divisi',
-        'Persiapan', 'Pelaksanaan', 'Proses Pertunjukan', 'Evaluasi',
-        'Nilai Pertunjukan Kelompok', 'NILAI AKHIR', 'Predikat', 'Bobot Terisi',
-      ],
-      rows: targetSummaries.flatMap(s =>
-        s.studentRows.map((row, idx) => [
-          s.classRoom.name,
-          idx + 1,
-          row.student.displayName,
-          row.student.role,
-          row.student.divisionName || 'Pemeran',
-          row.summary.perStage.PERSIAPAN.score ?? '-',
-          row.summary.perStage.PELAKSANAAN.score ?? '-',
-          row.summary.perStage.PERTUNJUKAN.score ?? '-',
-          row.summary.perStage.PASCA.score ?? '-',
-          row.summary.groupPerformance.score ?? '-',
-          row.summary.accumulatedScore,
-          row.summary.hasAnyData ? row.summary.predikat.predikat : '-',
-          `${row.summary.filledWeightPct}%`,
-        ])
-      ),
-    };
-
-    const perClassSheets: XLSXSheet[] = targetSummaries.map(s => {
-      const w = s.weights;
-      return {
-        name: `Kelas ${s.classRoom.name}`,
-        headers: [
-          'No', 'Nama Siswa', 'Peran', 'Divisi',
-          `Persiapan (${w.PERSIAPAN}%)`,
-          `Pelaksanaan (${w.PELAKSANAAN}%)`,
-          `Proses Pentas (${w.PERTUNJUKAN}%)`,
-          `Evaluasi (${w.PASCA}%)`,
-          `Nilai Pertunjukan (${w.NILAI_PERTUNJUKAN}%)`,
-          'NILAI AKHIR', 'Predikat', 'Keterangan', 'Bobot Terisi',
-        ],
-        rows: s.studentRows.map((row, idx) => [
-          idx + 1,
-          row.student.displayName,
-          row.student.role,
-          row.student.divisionName || 'Pemeran',
-          row.summary.perStage.PERSIAPAN.score ?? '-',
-          row.summary.perStage.PELAKSANAAN.score ?? '-',
-          row.summary.perStage.PERTUNJUKAN.score ?? '-',
-          row.summary.perStage.PASCA.score ?? '-',
-          row.summary.groupPerformance.score ?? '-',
-          row.summary.accumulatedScore,
-          row.summary.hasAnyData ? row.summary.predikat.predikat : '-',
-          row.summary.hasAnyData ? row.summary.predikat.label : 'Belum dinilai',
-          `${row.summary.filledWeightPct}%`,
-        ]),
-      };
-    });
-
-    const dateTag = new Date().toISOString().slice(0, 10);
-    const label = mode === 'all'
-      ? 'Semua_Kelas'
-      : targetSummaries.length === 1
-        ? targetSummaries[0].classRoom.name.replace(/\s+/g, '_')
-        : `${targetSummaries.length}_Kelas_Pilihan`;
-
-    exportMultiSheetXLSX(
-      `Rekap_Nilai_${label}_${dateTag}.xlsx`,
-      [sheetRingkasanKelas, sheetGabunganSiswa, ...perClassSheets]
+    const res = exportClassRecapSummariesXLSX(rawTargets, mode);
+    showToast(
+      `✅ Berhasil export Excel ${res.classCount} kelas (${res.sheetCount} sheet, urut kelas & abjad A–Z)!`,
+      'success'
     );
-
-    showToast(`✅ Berhasil export Excel untuk ${targetSummaries.length} kelas (${2 + perClassSheets.length} sheet)!`, 'success');
   };
 
   const globalStats = useMemo(() => {
@@ -636,9 +527,10 @@ export const AllClassRecapSection: React.FC<AllClassRecapSectionProps> = ({
             onClick={() => handleExportClasses('all')}
             disabled={summaries.length === 0}
             className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-sm disabled:opacity-40"
+            title="Ekspor seluruh nilai per kelas, setiap kelas diurutkan berdasarkan abjad nama (A–Z)"
           >
             <FileSpreadsheet className="w-4 h-4" />
-            Export Semua Kelas ({classes.length})
+            Export Semua Kelas (Abjad A–Z)
           </button>
         </div>
       </div>

@@ -5,12 +5,15 @@ import {
 import { useAuth } from '../../core/authContext';
 import {
   STAGES, getAssessmentMatrix, normalizeUserRole, INDICATORS,
-  PERFORMANCE_GROUP_RUBRIC, SCORE_SCALE,
+  PERFORMANCE_GROUP_RUBRIC, SCORE_SCALE, isTeacherExemptFromGradingRole,
 } from '../../core/constants';
 import {
   buildGroupPerformanceAssessmentRecord,
   computeRubricScore100,
+  detectPerformanceRubricMode,
   extractGroupPerformanceScore,
+  getPerformanceRubricBreakdown,
+  PerformanceRubricMode,
   PerformanceRubricScores,
   resolveAccumulationWeights,
 } from '../../core/gradingEngine';
@@ -87,6 +90,7 @@ export const AssessmentModule: React.FC = () => {
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   // State Khusus Nilai Pertunjukan Kelompok (Guru)
+  const [perfRubricMode, setPerfRubricMode] = useState<PerformanceRubricMode>('points');
   const [perfRubric, setPerfRubric] = useState<PerformanceRubricScores>({});
   const [perfScoreInput, setPerfScoreInput] = useState<string>('');
   const [perfComment, setPerfComment] = useState<string>('');
@@ -96,8 +100,9 @@ export const AssessmentModule: React.FC = () => {
 
   const canGradeStudent = (s: UserProfile) => {
     if (!user) return false;
-    if (canManageAll) return true;
     if (s.uid === user.uid) return false;
+    if (canManageAll && isTeacherExemptFromGradingRole(s.role)) return false;
+    if (canManageAll) return true;
 
     const targetRole = normalizeUserRole(s.role);
     const matrix = getAssessmentMatrix(targetRole);
@@ -170,6 +175,7 @@ export const AssessmentModule: React.FC = () => {
     }
     if (savedGroupPerformance.rubric && Object.keys(savedGroupPerformance.rubric).length > 0) {
       setPerfRubric(savedGroupPerformance.rubric);
+      setPerfRubricMode(detectPerformanceRubricMode(savedGroupPerformance.rubric));
     }
     if (savedGroupPerformance.comment) {
       setPerfComment(savedGroupPerformance.comment);
@@ -202,6 +208,10 @@ export const AssessmentModule: React.FC = () => {
       showToast('Penilaian tahap ini sedang ditutup atau belum dibuka.', 'warning');
       return;
     }
+    if (canManageAll && isTeacherExemptFromGradingRole(s.role)) {
+      showToast('Penilaian guru terhadap Sutradara dan Pimpinan Produksi ditiadakan.', 'info');
+      return;
+    }
     if (!canGradeStudent(s)) {
       showToast('Anda tidak berwenang menilai siswa ini.', 'warning');
       return;
@@ -212,6 +222,10 @@ export const AssessmentModule: React.FC = () => {
 
   const handleSubmitFinal = async () => {
     if (!user || !activeClass || !selectedStudent) return;
+    if (canManageAll && isTeacherExemptFromGradingRole(selectedStudent.role)) {
+      showToast('Penilaian guru terhadap Sutradara dan Pimpinan Produksi ditiadakan.', 'warning');
+      return;
+    }
 
     const targetRole = normalizeUserRole(selectedStudent.role);
     const indicators = getIndicatorsFor(selectedStage, targetRole);
@@ -280,10 +294,46 @@ export const AssessmentModule: React.FC = () => {
     }
   };
 
-  const handleSelectPerfRubric = (key: keyof PerformanceRubricScores, val: number) => {
-    const updated = { ...perfRubric, [key]: val };
-    setPerfRubric(updated);
-    const computed = computeRubricScore100(updated);
+  const handleSelectPerfRubric = (
+    key: (typeof PERFORMANCE_GROUP_RUBRIC)[number]['key'],
+    val: number | null,
+    modeOverride?: PerformanceRubricMode
+  ) => {
+    const activeMode = modeOverride || perfRubricMode;
+    const next: PerformanceRubricScores = { ...perfRubric, mode: activeMode };
+    if (val === null || Number.isNaN(val)) {
+      delete next[key];
+    } else {
+      next[key] = val;
+    }
+    setPerfRubric(next);
+    const computed = computeRubricScore100(next, activeMode);
+    if (computed !== null) {
+      setPerfScoreInput(String(computed));
+    }
+  };
+
+  const handleSwitchPerfRubricMode = (nextMode: PerformanceRubricMode) => {
+    if (nextMode === perfRubricMode) return;
+    const converted: PerformanceRubricScores = { mode: nextMode };
+    PERFORMANCE_GROUP_RUBRIC.forEach(item => {
+      const raw = perfRubric[item.key];
+      if (raw === undefined || raw === null || !Number.isFinite(Number(raw))) return;
+      const num = Number(raw);
+      if (nextMode === 'scale4') {
+        // Convert direct points (0..weight) to closest 1..4 scale
+        const pct = item.weight > 0 ? (num / item.weight) * 100 : 0;
+        const s4 = pct >= 87.5 ? 4 : pct >= 62.5 ? 3 : pct >= 37.5 ? 2 : 1;
+        converted[item.key] = s4;
+      } else {
+        // Convert 1..4 scale to direct points (0..weight)
+        const clampedS4 = Math.min(4, Math.max(1, num));
+        converted[item.key] = Math.round(((clampedS4 * 25) / 100) * item.weight * 10) / 10;
+      }
+    });
+    setPerfRubricMode(nextMode);
+    setPerfRubric(converted);
+    const computed = computeRubricScore100(converted, nextMode);
     if (computed !== null) {
       setPerfScoreInput(String(computed));
     }
@@ -299,13 +349,17 @@ export const AssessmentModule: React.FC = () => {
 
     const rounded = Math.round(numeric * 10) / 10;
     const now = new Date().toISOString();
+    const rubricToSave: PerformanceRubricScores = {
+      ...perfRubric,
+      mode: perfRubricMode,
+    };
     setSavingPerf(true);
     try {
       await qSetDoc(
         doc(db, 'classes', activeClass.id, 'config', 'stageManager'),
         {
           overallPerformanceScore: rounded,
-          performanceRubric: perfRubric,
+          performanceRubric: rubricToSave,
           performanceComment: perfComment.trim(),
           performanceUpdatedAt: now,
           performanceUpdatedBy: user.displayName,
@@ -320,7 +374,7 @@ export const AssessmentModule: React.FC = () => {
         assessorName: user.displayName,
         assessorRole: user.role,
         score: rounded,
-        rubric: perfRubric,
+        rubric: rubricToSave,
         comment: perfComment.trim(),
       });
 
@@ -353,16 +407,19 @@ export const AssessmentModule: React.FC = () => {
   };
 
   const handleRekap = () => {
+    const sortedStudents = [...students].sort((a, b) =>
+      (a.displayName || '').localeCompare(b.displayName || '', 'id', { sensitivity: 'base' })
+    );
     const sheet1 = {
       name: 'Rekap Penilaian',
-      headers: ['Nama Siswa', 'Peran', 'Total Form', 'Status'],
-      rows: students.map(s => {
+      headers: ['No', 'Kelas', 'Nama Siswa', 'Peran', 'Total Form', 'Status'],
+      rows: sortedStudents.map((s, idx) => {
         const recs = allAssessments.filter(a => a.studentId === s.uid && a.stage === selectedStage);
-        return [s.displayName, s.role, recs.length, recs.length > 0 ? 'Sudah Dinilai' : 'Belum'];
+        return [idx + 1, activeClass?.name || '-', s.displayName, s.role, recs.length, recs.length > 0 ? 'Sudah Dinilai' : 'Belum'];
       }),
     };
     exportMultiSheetXLSX(`Rekap_${activeClass?.name || 'Kelas'}_${selectedStage}.xlsx`, [sheet1]);
-    showToast('Rekap diunduh!', 'success');
+    showToast('Rekap diunduh (urut abjad nama)!', 'success');
   };
 
   const getStudentStatus = (studentId: string) => {
@@ -559,48 +616,193 @@ export const AssessmentModule: React.FC = () => {
             </div>
           </div>
 
-          {/* RUBRIK PENILAIAN KELOMPOK */}
+          {/* RUBRIK PENILAIAN KELOMPOK (5 ASPEK: 30 + 25 + 20 + 15 + 10 = 100) */}
           <div className="p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-sm space-y-5">
-            <div className="flex items-center justify-between flex-wrap gap-2">
-              <h4 className="text-sm font-black text-slate-900 dark:text-white">Rubrik Pementasan Kelompok (Opsional sebagai Acuan Skor)</h4>
-              <span className="text-[11px] text-slate-500 dark:text-slate-400">Skala 1–4 otomatis dihitung ke skor 0–100</span>
+            <div className="flex items-center justify-between flex-wrap gap-3">
+              <div>
+                <h4 className="text-sm font-black text-slate-900 dark:text-white">
+                  Rubrik Penilaian Pertunjukan (Total 100 Poin)
+                </h4>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  {perfRubricMode === 'points'
+                    ? 'Isi langsung poin tiap aspek sesuai batas maksimalnya — otomatis dijumlahkan menjadi Total (0–100).'
+                    : 'Pilih skala 1–4 pada tiap aspek — otomatis dikonversi sesuai bobot masing-masing (30/25/20/15/10).'}
+                </p>
+              </div>
+              {canManageAll && (
+                <div className="inline-flex p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                  <button
+                    type="button"
+                    onClick={() => handleSwitchPerfRubricMode('points')}
+                    className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition ${
+                      perfRubricMode === 'points'
+                        ? 'bg-purple-600 text-white shadow-sm'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    Poin (0–Maks)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSwitchPerfRubricMode('scale4')}
+                    className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition ${
+                      perfRubricMode === 'scale4'
+                        ? 'bg-purple-600 text-white shadow-sm'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    Skala 1–4
+                  </button>
+                </div>
+              )}
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {PERFORMANCE_GROUP_RUBRIC.map(item => {
-                const currentVal = perfRubric[item.key];
+                const rawVal = perfRubric[item.key];
+                const numVal = rawVal !== undefined && rawVal !== null && Number.isFinite(Number(rawVal)) ? Number(rawVal) : null;
+                const earnedPts = numVal === null
+                  ? null
+                  : perfRubricMode === 'scale4'
+                    ? Math.round(((Math.min(4, Math.max(1, numVal)) * 25) / 100) * item.weight * 10) / 10
+                    : Math.round(Math.min(item.weight, Math.max(0, numVal)) * 10) / 10;
+                const pctFill = earnedPts !== null && item.weight > 0 ? Math.min(100, Math.round((earnedPts / item.weight) * 100)) : 0;
+
                 return (
-                  <div key={item.key} className="p-4 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/50 space-y-2.5">
+                  <div key={item.key} className="p-4 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/50 space-y-3">
                     <div className="flex items-start justify-between gap-2">
                       <div>
                         <p className="text-xs font-extrabold text-slate-900 dark:text-white">{item.label}</p>
                         <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">{item.desc}</p>
                       </div>
-                      <span className="text-[10px] font-mono font-black px-2 py-0.5 rounded bg-purple-100 dark:bg-purple-500/20 text-purple-700 dark:text-purple-300 shrink-0">
-                        {item.weight}%
+                      <span className="text-[11px] font-mono font-black px-2.5 py-0.5 rounded-lg bg-purple-100 dark:bg-purple-500/20 text-purple-700 dark:text-purple-300 shrink-0 tabular-nums">
+                        Maks {item.weight}
                       </span>
                     </div>
-                    <div className="grid grid-cols-4 gap-2">
-                      {[1, 2, 3, 4].map(val => (
-                        <button
-                          key={val}
-                          type="button"
-                          disabled={!canManageAll}
-                          onClick={() => handleSelectPerfRubric(item.key, val)}
-                          className={`py-2 rounded-xl text-xs font-bold border transition disabled:opacity-60 ${
-                            currentVal === val
-                              ? 'bg-purple-600 text-white border-purple-600 shadow-sm'
-                              : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-purple-400'
-                          }`}
-                        >
-                          {val} ({SCORE_SCALE[val].score100})
-                        </button>
-                      ))}
-                    </div>
+
+                    {perfRubricMode === 'points' ? (
+                      <div className="space-y-2">
+                        <div className="flex items-center gap-2">
+                          <div className="relative flex-1">
+                            <input
+                              type="number"
+                              min={0}
+                              max={item.weight}
+                              step="0.5"
+                              disabled={!canManageAll}
+                              value={numVal !== null ? numVal : ''}
+                              onChange={e => {
+                                const v = e.target.value;
+                                if (v.trim() === '') {
+                                  handleSelectPerfRubric(item.key, null, 'points');
+                                  return;
+                                }
+                                const parsed = Number(v.replace(',', '.'));
+                                if (!Number.isFinite(parsed)) return;
+                                const clamped = Math.min(item.weight, Math.max(0, parsed));
+                                handleSelectPerfRubric(item.key, clamped, 'points');
+                              }}
+                              placeholder={`0 – ${item.weight}`}
+                              className="w-full px-3.5 py-2 pr-14 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-base font-black font-mono tabular-nums text-slate-900 dark:text-white focus:border-purple-500 focus:outline-none disabled:opacity-60"
+                            />
+                            <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[11px] font-mono font-bold text-slate-400">
+                              / {item.weight}
+                            </span>
+                          </div>
+                          {canManageAll && (
+                            <div className="flex items-center gap-1 shrink-0">
+                              {[0.75, 0.85, 0.9, 1].map(ratio => {
+                                const preset = Math.round(item.weight * ratio * 10) / 10;
+                                const active = numVal === preset;
+                                return (
+                                  <button
+                                    key={ratio}
+                                    type="button"
+                                    onClick={() => handleSelectPerfRubric(item.key, preset, 'points')}
+                                    title={`Isi ${Math.round(ratio * 100)}% (${preset} poin)`}
+                                    className={`px-2 py-1.5 rounded-lg text-[10px] font-mono font-bold border transition tabular-nums ${
+                                      active
+                                        ? 'bg-purple-600 text-white border-purple-600'
+                                        : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-purple-400'
+                                    }`}
+                                  >
+                                    {ratio === 1 ? 'Maks' : preset}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                        <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                          <div
+                            className="h-full bg-gradient-to-r from-purple-500 to-indigo-500 transition-all duration-200"
+                            style={{ width: `${pctFill}%` }}
+                          />
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-4 gap-2">
+                        {[1, 2, 3, 4].map(val => (
+                          <button
+                            key={val}
+                            type="button"
+                            disabled={!canManageAll}
+                            onClick={() => handleSelectPerfRubric(item.key, val, 'scale4')}
+                            className={`py-2 rounded-xl text-xs font-bold border transition disabled:opacity-60 tabular-nums ${
+                              numVal === val
+                                ? 'bg-purple-600 text-white border-purple-600 shadow-sm'
+                                : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-purple-400'
+                            }`}
+                          >
+                            {val} ({SCORE_SCALE[val].score100})
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 );
               })}
             </div>
+
+            {/* RINGKASAN TABEL 5 ASPEK + TOTAL */}
+            {(() => {
+              const breakdown = getPerformanceRubricBreakdown({ ...perfRubric, mode: perfRubricMode });
+              const displayTotal = breakdown.totalPoints !== null
+                ? breakdown.totalPoints
+                : (isPerfValid ? parsedPerfNumeric : null);
+              return (
+                <div className="overflow-x-auto rounded-2xl border border-purple-200 dark:border-purple-500/30 bg-purple-50/50 dark:bg-purple-500/5">
+                  <table className="w-full text-center text-xs">
+                    <thead className="bg-purple-100/80 dark:bg-purple-500/20 text-purple-950 dark:text-purple-100 font-bold border-b border-purple-200 dark:border-purple-500/30">
+                      <tr>
+                        {breakdown.items.map(it => (
+                          <th key={it.key} className="py-2.5 px-2.5 whitespace-nowrap">
+                            <div>{it.label}</div>
+                            <div className="text-[10px] font-mono text-purple-700 dark:text-purple-300">({it.maxPoints})</div>
+                          </th>
+                        ))}
+                        <th className="py-2.5 px-3 bg-purple-600 text-white whitespace-nowrap">
+                          <div>Total</div>
+                          <div className="text-[10px] font-mono text-purple-100">(100)</div>
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr className="font-mono font-black text-sm tabular-nums">
+                        {breakdown.items.map(it => (
+                          <td key={it.key} className="py-2.5 px-2.5 text-slate-800 dark:text-slate-100">
+                            {it.points !== null ? it.points : <span className="text-slate-400">-</span>}
+                          </td>
+                        ))}
+                        <td className="py-2.5 px-3 bg-purple-600/10 text-purple-800 dark:text-purple-200 text-base">
+                          {displayTotal !== null ? displayTotal.toFixed(1) : '-'}
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              );
+            })()}
 
             <div className="pt-4 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
@@ -723,17 +925,20 @@ export const AssessmentModule: React.FC = () => {
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
               {filtered.map(s => {
-                const status = getStudentStatus(s.uid);
+                const isTeacherExempt = canManageAll && isTeacherExemptFromGradingRole(s.role);
+                const status = isTeacherExempt
+                  ? { label: 'Ditiadakan Guru', color: 'bg-slate-100 text-slate-600 border-slate-300 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-600' }
+                  : getStudentStatus(s.uid);
                 const isGradable = canGradeStudent(s);
 
                 return (
-                  <div key={s.uid} className={`p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-sm space-y-3 ${!isGradable ? 'opacity-60' : ''}`}>
+                  <div key={s.uid} className={`p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-sm space-y-3 ${!isGradable ? 'opacity-65' : ''}`}>
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <p className="text-sm font-bold text-slate-900 dark:text-white truncate">{s.displayName}</p>
                         <p className="text-[10px] text-slate-500 dark:text-slate-400">{s.role} • {s.divisionName || '-'}</p>
                       </div>
-                      <span className={`text-[10px] font-bold px-2 py-1 rounded-md border ${status.color}`}>
+                      <span className={`text-[10px] font-bold px-2 py-1 rounded-md border shrink-0 ${status.color}`}>
                         {status.label}
                       </span>
                     </div>
@@ -742,9 +947,13 @@ export const AssessmentModule: React.FC = () => {
                       <button
                         onClick={() => openGrading(s)}
                         disabled={!isGradable}
-                        className="flex-1 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs flex items-center justify-center gap-1 disabled:opacity-50"
+                        className="flex-1 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs flex items-center justify-center gap-1 disabled:opacity-50 disabled:bg-slate-200 disabled:text-slate-500 dark:disabled:bg-slate-800 dark:disabled:text-slate-400"
                       >
-                        <Edit3 className="w-3.5 h-3.5" /> {status.label === 'Sudah Dinilai' ? 'Edit Nilai' : 'Beri Nilai'}
+                        {isTeacherExempt ? (
+                          <>Penilaian Guru Ditiadakan</>
+                        ) : (
+                          <><Edit3 className="w-3.5 h-3.5" /> {status.label === 'Sudah Dinilai' ? 'Edit Nilai' : 'Beri Nilai'}</>
+                        )}
                       </button>
                     </div>
                   </div>

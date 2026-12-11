@@ -290,7 +290,7 @@ const GuruDashboard: React.FC<DashboardModuleProps> = ({ onNavigate }) => {
       <QuickActionsPanel
         accentColor="amber"
         actions={[
-          { icon: Award, label: 'Beri Nilai', sub: 'Pimprod & Sutradara', onClick: () => onNavigate('nilai') },
+          { icon: Award, label: 'Beri Nilai', sub: 'Nilai Pertunjukan', onClick: () => onNavigate('nilai') },
           { icon: Bell, label: 'Moderasi', sub: 'Cek anomali', onClick: () => onNavigate('moderasi') },
           { icon: BarChart3, label: 'Statistik', sub: 'Absensi & nilai', onClick: () => onNavigate('statistik-absensi') },
           { icon: BookOpen, label: 'Kelola Kelas', sub: 'Siswa & kode', onClick: () => onNavigate('kelola-siswa') },

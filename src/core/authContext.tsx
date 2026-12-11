@@ -9,7 +9,13 @@ import { ClassRoom, UserProfile, UserRole } from './types';
 import { fetchClasses, fetchUserProfile, recordAuditLog, notifyTeachers } from '../services/firestoreService';
 import { doc, increment, getDoc } from 'firebase/firestore';
 import { qSetDoc, qUpdateDoc } from './firestoreQueue'; 
-import { TEACHER_INVITE_CODE, getDivisionFromRole, normalizeUserRole, getAssessmentMatrix } from './constants';
+import {
+  TEACHER_INVITE_CODE,
+  getDivisionFromRole,
+  normalizeUserRole,
+  getAssessmentMatrix,
+  isTeacherExemptFromGradingRole,
+} from './constants';
 import { lookupClassByCodePublic, loadSharedSheetBackupUrl } from './sheetBackup';
 
 // Profil terakhir dari cache lokal, berapa pun umurnya (dipakai saat server tidak bisa dihubungi).
@@ -570,9 +576,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!user) return false;
     if (target.uid === user.uid) return false;
 
+    const targetRole = normalizeUserRole(target.role);
+    if ((isTeacher || isGuruPengampu || isAdminRole) && isTeacherExemptFromGradingRole(targetRole)) {
+      return false;
+    }
+
     if (isGuruPengampu || isAdminRole) return true;
 
-    const targetRole = normalizeUserRole(target.role);
     const matrix = getAssessmentMatrix(targetRole);
 
     return matrix.some(rel => rel.roles.includes(user.role));
