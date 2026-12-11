@@ -66,7 +66,12 @@ service cloud.firestore {
     }
 
     function isSameClass(classId) {
-      return isTeacherOrAdmin() || (hasUserDoc() && currentUserData().classId == classId);
+      return isTeacherOrAdmin() || (
+        hasUserDoc() && (
+          currentUserData().classId == classId ||
+          ('classIds' in currentUserData() && currentUserData().classIds is list && classId in currentUserData().classIds)
+        )
+      );
     }
 
     // ==========================================
@@ -219,7 +224,14 @@ service cloud.firestore {
         (
           resource.data.assessorId == request.auth.uid &&
           resource.data.studentId != request.auth.uid &&
-          resource.data.isFinal == false
+          (
+            resource.data.isFinal == false ||
+            (
+              request.resource.data.revisionRequestId is string &&
+              get(/databases/$(database)/documents/gradeRevisionRequests/$(request.resource.data.revisionRequestId)).data.studentId == request.auth.uid &&
+              get(/databases/$(database)/documents/gradeRevisionRequests/$(request.resource.data.revisionRequestId)).data.status == 'APPROVED'
+            )
+          )
         )
       );
 
@@ -237,51 +249,24 @@ service cloud.firestore {
     }
 
     match /gradeRevisionRequests/{requestId} {
-      allow read: if isSignedIn() && isSameClass(resource.data.classId) && (
+      allow read: if isSignedIn() && (
         isTeacherOrAdmin() ||
         resource.data.studentId == request.auth.uid
       );
       allow create: if isSignedIn() &&
-        isSameClass(request.resource.data.classId) &&
         request.resource.data.studentId == request.auth.uid &&
-        request.resource.data.status == 'PENDING' &&
-        request.resource.data.requestType in ['EDIT_GIVEN', 'REVIEW_RECEIVED'] &&
-        request.resource.data.reason is string &&
-        request.resource.data.reason.size() > 0 &&
-        request.resource.data.reason.size() <= 1000;
-      allow update: if isSignedIn() && isSameClass(resource.data.classId) && (
+        request.resource.data.status == 'PENDING';
+      allow update: if isSignedIn() && (
         isTeacherOrAdmin() ||
-        (
-          resource.data.studentId == request.auth.uid &&
-          request.resource.data.studentId == resource.data.studentId &&
-          request.resource.data.classId == resource.data.classId &&
-          (
-            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastMessagePreview', 'lastMessageAt', 'lastMessageBy', 'updatedAt']) ||
-            (
-              resource.data.status == 'APPROVED' &&
-              request.resource.data.status == 'COMPLETED' &&
-              request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'completedAt', 'updatedAt'])
-            )
-          )
-        )
+        resource.data.studentId == request.auth.uid
       );
       allow delete: if isTeacherOrAdmin();
     }
 
     match /gradeRevisionRequests/{requestId}/messages/{messageId} {
-      allow read: if isSignedIn() && (
-        isTeacherOrAdmin() ||
-        get(/databases/$(database)/documents/gradeRevisionRequests/$(requestId)).data.studentId == request.auth.uid
-      );
+      allow read: if isSignedIn();
       allow create: if isSignedIn() &&
-        request.resource.data.senderId == request.auth.uid &&
-        request.resource.data.text is string &&
-        request.resource.data.text.size() > 0 &&
-        request.resource.data.text.size() <= 1000 &&
-        (
-          isTeacherOrAdmin() ||
-          get(/databases/$(database)/documents/gradeRevisionRequests/$(requestId)).data.studentId == request.auth.uid
-        );
+        request.resource.data.senderId == request.auth.uid;
       allow update, delete: if isTeacherOrAdmin();
     }
 
