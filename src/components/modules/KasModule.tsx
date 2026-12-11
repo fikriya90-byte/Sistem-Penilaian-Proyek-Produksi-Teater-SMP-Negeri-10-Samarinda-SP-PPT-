@@ -4,17 +4,28 @@ import {
   Bell, Send, TrendingUp, AlertTriangle, X, Save, Search, Download,
   Power, PowerOff, Info, Heart, Settings2, Trash2, BookOpen,
   ArrowDownCircle, ArrowUpCircle, ArrowRight, TrendingDown, DollarSign,
-  Edit3,
+  Edit3, Archive, RotateCcw, RefreshCw, CloudUpload, CloudDownload, Eye,
 } from 'lucide-react';
 import { useAuth } from '../../core/authContext';
 import { useToast } from '../common/Toast';
-import { UserProfile } from '../../core/types';
+import { KasArchiveRecord, UserProfile } from '../../core/types';
 import {
   doc, collection, setDoc, updateDoc, deleteDoc, getDocs, query, where,
   onSnapshot, writeBatch,
 } from 'firebase/firestore';
 import { db } from '../../core/firebase';
-import { recordAuditLog, fetchUsersByClass } from '../../services/firestoreService';
+import {
+  recordAuditLog,
+  fetchUsersByClass,
+  fetchKasArchives,
+  saveKasArchiveToFirebase,
+  restoreKasArchiveFromFirebase,
+} from '../../services/firestoreService';
+import {
+  syncKasArchiveToSheet,
+  fetchKasArchivesFromSheet,
+  syncExtraDatasetToSheet,
+} from '../../core/sheetBackup';
 import { exportMultiSheetXLSX } from '../../utils/exportXLSX';
 import {
   saveInputDraft,
@@ -78,7 +89,7 @@ export const KasModule: React.FC = () => {
   const { user, activeClass, isBendahara, isGuruPengampu, isAdminRole } = useAuth();
   const { showToast } = useToast();
 
-  const [activeTab, setActiveTab] = useState<'periode' | 'buku-kas'>('periode');
+  const [activeTab, setActiveTab] = useState<'periode' | 'buku-kas' | 'arsip'>('periode');
   const [kasSetting, setKasSetting] = useState<KasSetting | null>(null);
   const [periods, setPeriods] = useState<KasPeriod[]>([]);
   const [payments, setPayments] = useState<KasPayment[]>([]);
@@ -91,6 +102,24 @@ export const KasModule: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [now, setNow] = useState(new Date());
   const [submitting, setSubmitting] = useState(false);
+
+  // Arsip Kas & Sinkronisasi
+  const [firebaseArchives, setFirebaseArchives] = useState<KasArchiveRecord[]>([]);
+  const [sheetArchives, setSheetArchives] = useState<KasArchiveRecord[]>([]);
+  const [loadingArchives, setLoadingArchives] = useState(false);
+  const [pullingSheetArchives, setPullingSheetArchives] = useState(false);
+  const [syncingKasSheet, setSyncingKasSheet] = useState(false);
+  const [restoringArchiveId, setRestoringArchiveId] = useState<string | null>(null);
+  const [syncingArchiveId, setSyncingArchiveId] = useState<string | null>(null);
+  const [detailArchive, setDetailArchive] = useState<KasArchiveRecord | null>(null);
+
+  // Modal Arsipkan Kas
+  const [isArchiveModalOpen, setIsArchiveModalOpen] = useState(false);
+  const [archiveTitle, setArchiveTitle] = useState('');
+  const [archiveReason, setArchiveReason] = useState('');
+  const [clearAfterArchive, setClearAfterArchive] = useState(true);
+  const [syncAfterArchive, setSyncAfterArchive] = useState(true);
+  const [archivingKas, setArchivingKas] = useState(false);
 
   // Edit period modal
   const [editingPeriod, setEditingPeriod] = useState<KasPeriod | null>(null);
@@ -179,6 +208,29 @@ export const KasModule: React.FC = () => {
     });
     return () => unsub();
   }, [activeClass]);
+
+  const loadFirebaseArchives = async (classIdOverride?: string) => {
+    const cid = classIdOverride || activeClass?.id;
+    if (!cid) return;
+    setLoadingArchives(true);
+    try {
+      const list = await fetchKasArchives(cid);
+      setFirebaseArchives(list);
+    } catch (err) {
+      console.warn('[KasModule] loadFirebaseArchives:', err);
+    } finally {
+      setLoadingArchives(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!activeClass?.id) {
+      setFirebaseArchives([]);
+      setSheetArchives([]);
+      return;
+    }
+    loadFirebaseArchives(activeClass.id);
+  }, [activeClass?.id]);
 
   // Simpan draft transaksi buku kas saat bendahara mengetik
   useEffect(() => {
@@ -420,18 +472,298 @@ export const KasModule: React.FC = () => {
     } catch (err: any) { showToast('Gagal: ' + err.message, 'error'); }
   };
 
-  const handleResetKas = async () => {
-    if (!kasSetting || !user) return;
-    if (!confirm('HAPUS semua pengaturan kas, periode, dan riwayat pembayaran? Tidak bisa dibatalkan.')) return;
+  const buildCurrentArchiveObject = (titleInput: string, reasonInput: string): KasArchiveRecord => {
+    const nowIso = new Date().toISOString();
+    return {
+      id: `kas_arch_${activeClass?.id || 'cls'}_${Date.now()}`,
+      classId: activeClass?.id || '',
+      className: activeClass?.name || '',
+      title: titleInput.trim() || `${kasSetting?.title || 'Kas Kelas'} (${new Date().toLocaleDateString('id-ID')})`,
+      archivedAt: nowIso,
+      archivedBy: user?.displayName || 'Pengurus',
+      archivedByUid: user?.uid || '',
+      reason: reasonInput.trim(),
+      summary: {
+        totalIncome,
+        totalExpense,
+        saldoKasSiswa,
+        balance: saldoAkhir,
+        periodCount: periods.length,
+        entryCount: cashEntries.length,
+        paidCount: totalPaidCount,
+      },
+      kasSetting: kasSetting ? { ...kasSetting } : null,
+      periods: [...periods],
+      payments: [...payments],
+      cashEntries: [...cashEntries],
+      source: 'firebase',
+    };
+  };
+
+  const openArchiveModal = () => {
+    const defaultLabel = kasSetting?.title
+      ? `${kasSetting.title} — ${new Date().toLocaleDateString('id-ID', { month: 'short', year: 'numeric' })}`
+      : `Arsip Kas ${activeClass?.name || ''} — ${new Date().toLocaleDateString('id-ID')}`;
+    setArchiveTitle(defaultLabel);
+    setArchiveReason('');
+    setClearAfterArchive(true);
+    setSyncAfterArchive(true);
+    setIsArchiveModalOpen(true);
+  };
+
+  const clearCurrentActiveKas = async () => {
+    if (!activeClass) return;
+    const batchTargets: Array<{ col: string; docs: any[] }> = [
+      { col: 'kasSettings', docs: (await getDocs(query(collection(db, 'kasSettings'), where('classId', '==', activeClass.id)))).docs },
+      { col: 'kasPeriods', docs: (await getDocs(query(collection(db, 'kasPeriods'), where('classId', '==', activeClass.id)))).docs },
+      { col: 'kasPayments', docs: (await getDocs(query(collection(db, 'kasPayments'), where('classId', '==', activeClass.id)))).docs },
+      { col: 'cashEntries', docs: (await getDocs(query(collection(db, 'cashEntries'), where('classId', '==', activeClass.id)))).docs },
+    ];
+    const allDocs = batchTargets.flatMap(t => t.docs);
+    for (let i = 0; i < allDocs.length; i += 400) {
+      const batch = writeBatch(db);
+      allDocs.slice(i, i + 400).forEach(d => batch.delete(d.ref));
+      await batch.commit();
+    }
+    setKasSetting(null);
+    setPeriods([]);
+    setPayments([]);
+    setCashEntries([]);
+    setActivePeriodId(null);
+  };
+
+  const handleArchiveCurrentKas = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || !activeClass) return;
+    if (!archiveTitle.trim()) {
+      showToast('Isi nama/judul arsip kas terlebih dahulu.', 'warning');
+      return;
+    }
+    setArchivingKas(true);
     try {
-      const pSnap = await getDocs(query(collection(db, 'kasPeriods'), where('kasId', '==', kasSetting.id)));
-      for (const d of pSnap.docs) await deleteDoc(d.ref);
-      const paySnap = await getDocs(query(collection(db, 'kasPayments'), where('kasId', '==', kasSetting.id)));
-      for (const d of paySnap.docs) await deleteDoc(d.ref);
-      await deleteDoc(doc(db, 'kasSettings', kasSetting.id));
-      showToast('Kas direset.', 'info');
-      setKasSetting(null); setPeriods([]); setPayments([]);
-    } catch (err: any) { showToast('Gagal: ' + err.message, 'error'); }
+      const archiveRec = buildCurrentArchiveObject(archiveTitle, archiveReason);
+      await saveKasArchiveToFirebase(archiveRec);
+
+      let syncNote = '';
+      if (syncAfterArchive) {
+        try {
+          const syncRes = await syncKasArchiveToSheet(archiveRec);
+          if (syncRes.status === 'synced') {
+            archiveRec.sheetSyncedAt = new Date().toISOString();
+            await saveKasArchiveToFirebase(archiveRec);
+            syncNote = ' & tersinkron ke Google Sheet';
+          } else {
+            syncNote = ' (masuk antrean sinkronisasi Sheet)';
+          }
+        } catch (sheetErr: any) {
+          syncNote = ` (arsip Firebase aman; Sheet: ${sheetErr?.message || 'periksa URL Apps Script'})`;
+        }
+      }
+
+      if (clearAfterArchive) {
+        await clearCurrentActiveKas();
+      }
+
+      await recordAuditLog({
+        userId: user.uid,
+        userName: user.displayName,
+        role: user.role,
+        action: 'LOCK',
+        targetType: 'KasArchive',
+        targetId: archiveRec.id,
+        details: `Arsipkan kas "${archiveRec.title}" (Saldo Rp ${archiveRec.summary.balance.toLocaleString('id-ID')}, kosongkan=${clearAfterArchive ? 'Ya' : 'Tidak'})`,
+      });
+
+      await loadFirebaseArchives(activeClass.id);
+      setIsArchiveModalOpen(false);
+      setActiveTab('arsip');
+      showToast(`✅ Kas berhasil diarsipkan ke Firebase${syncNote}!`, 'success');
+    } catch (err: any) {
+      showToast('Gagal mengarsipkan kas: ' + (err?.message || 'Unknown'), 'error');
+    } finally {
+      setArchivingKas(false);
+    }
+  };
+
+  const handlePullSheetArchives = async () => {
+    if (!activeClass) return;
+    setPullingSheetArchives(true);
+    try {
+      const rows = await fetchKasArchivesFromSheet(activeClass.id);
+      setSheetArchives(rows as KasArchiveRecord[]);
+      showToast(
+        rows.length > 0
+          ? `✅ Berhasil menarik ${rows.length} arsip kas dari Google Sheet.`
+          : 'Belum ada arsip kas tersimpan di Google Sheet untuk kelas ini.',
+        rows.length > 0 ? 'success' : 'info'
+      );
+    } catch (err: any) {
+      showToast('Gagal menarik dari Sheet: ' + (err?.message || 'Unknown'), 'error');
+    } finally {
+      setPullingSheetArchives(false);
+    }
+  };
+
+  const handleSyncActiveKasToSheet = async () => {
+    if (!activeClass) return;
+    setSyncingKasSheet(true);
+    try {
+      const res = await syncExtraDatasetToSheet(activeClass.id, activeClass.name, 'finance', {
+        kasSettings: kasSetting ? [kasSetting] : [],
+        kasPeriods: periods,
+        kasPayments: payments,
+        cashEntries,
+        kasArchives: firebaseArchives,
+      });
+      showToast(
+        res.status === 'synced'
+          ? '✅ Kas aktif & arsip kas berhasil disinkronkan ke Google Sheet (tab Kas_Laporan & Kas_Arsip)!'
+          : 'Data masuk antrean sinkronisasi Sheet dan akan terkirim saat online.',
+        res.status === 'synced' ? 'success' : 'info'
+      );
+    } catch (err: any) {
+      showToast('Gagal sinkronisasi Sheet: ' + (err?.message || 'Unknown'), 'error');
+    } finally {
+      setSyncingKasSheet(false);
+    }
+  };
+
+  const handleSyncSingleArchiveToSheet = async (arch: KasArchiveRecord) => {
+    setSyncingArchiveId(arch.id);
+    try {
+      const res = await syncKasArchiveToSheet(arch);
+      const syncedAt = new Date().toISOString();
+      if (res.status === 'synced') {
+        await saveKasArchiveToFirebase({ ...arch, sheetSyncedAt: syncedAt });
+        await loadFirebaseArchives(activeClass?.id);
+        showToast(`✅ Arsip "${arch.title}" disinkronkan ke Google Sheet!`, 'success');
+      } else {
+        showToast('Arsip masuk antrean sinkronisasi Sheet (offline/tanpa URL).', 'info');
+      }
+    } catch (err: any) {
+      showToast('Gagal sinkron arsip ke Sheet: ' + (err?.message || 'Unknown'), 'error');
+    } finally {
+      setSyncingArchiveId(null);
+    }
+  };
+
+  const handleRestoreArchive = async (arch: KasArchiveRecord) => {
+    if (!user || !activeClass || !canManage) return;
+    const hasCurrentData = Boolean(kasSetting || periods.length > 0 || payments.length > 0 || cashEntries.length > 0);
+    const confirmMsg = hasCurrentData
+      ? `Panggil kembali arsip "${arch.title}"?\n\nKas aktif saat ini akan OTOMATIS diarsipkan terlebih dahulu ke Firebase agar tidak hilang, lalu data arsip ini akan dimuat ke Kas Aktif.`
+      : `Panggil kembali arsip "${arch.title}" dari ${arch.source === 'sheet' ? 'Google Sheet' : 'Firebase'} ke Kas Aktif?`;
+
+    if (!confirm(confirmMsg)) return;
+
+    setRestoringArchiveId(arch.id);
+    try {
+      if (hasCurrentData) {
+        const autoArchive = buildCurrentArchiveObject(
+          `${kasSetting?.title || 'Kas Sebelumnya'} (Backup Otomatis)`,
+          `Diarsipkan otomatis sebelum memanggil arsip "${arch.title}"`
+        );
+        await saveKasArchiveToFirebase(autoArchive);
+      }
+
+      if (arch.source === 'sheet' && !firebaseArchives.some(f => f.id === arch.id)) {
+        await saveKasArchiveToFirebase(arch);
+      }
+
+      const result = await restoreKasArchiveFromFirebase({
+        archive: arch,
+        currentClassId: activeClass.id,
+      });
+
+      await recordAuditLog({
+        userId: user.uid,
+        userName: user.displayName,
+        role: user.role,
+        action: 'UPDATE',
+        targetType: 'KasArchive',
+        targetId: arch.id,
+        details: `Memanggil kembali arsip kas "${arch.title}" (${result.restoredPeriods} periode, ${result.restoredPayments} pembayaran, ${result.restoredEntries} transaksi)`,
+      });
+
+      await loadFirebaseArchives(activeClass.id);
+      if (arch.periods && arch.periods.length > 0) {
+        setActivePeriodId(arch.periods[arch.periods.length - 1].id);
+      }
+      setActiveTab('periode');
+      showToast(
+        `✅ Arsip "${arch.title}" berhasil dipanggil kembali (${result.restoredPeriods} periode, ${result.restoredEntries} transaksi)!`,
+        'success'
+      );
+    } catch (err: any) {
+      showToast('Gagal memanggil kembali arsip: ' + (err?.message || 'Unknown'), 'error');
+    } finally {
+      setRestoringArchiveId(null);
+    }
+  };
+
+  const handleDeleteArchive = async (arch: KasArchiveRecord) => {
+    if (!user || !canManage) return;
+    if (!confirm(`Hapus arsip "${arch.title}" dari Firebase secara permanen?`)) return;
+    try {
+      await deleteDoc(doc(db, 'kasArchives', arch.id));
+      setFirebaseArchives(prev => prev.filter(a => a.id !== arch.id));
+      showToast('Arsip dihapus dari Firebase.', 'info');
+    } catch (err: any) {
+      showToast('Gagal menghapus arsip: ' + (err?.message || 'Unknown'), 'error');
+    }
+  };
+
+  const handleExportArchiveXLSX = (arch: KasArchiveRecord) => {
+    const entries = arch.cashEntries || [];
+    const arPeriods = arch.periods || [];
+    const arPayments = arch.payments || [];
+    const settingAmt = arch.kasSetting?.amount || 0;
+
+    exportMultiSheetXLSX(
+      `ArsipKas_${(arch.title || 'Arsip').replace(/\s+/g, '_')}_${new Date(arch.archivedAt).toISOString().slice(0, 10)}.xlsx`,
+      [
+        {
+          name: 'Ringkasan Arsip',
+          headers: ['Parameter', 'Nilai'],
+          rows: [
+            ['Judul Arsip', arch.title],
+            ['Kelas', arch.className],
+            ['Diarsipkan Pada', new Date(arch.archivedAt).toLocaleString('id-ID')],
+            ['Diarsipkan Oleh', arch.archivedBy],
+            ['Alasan / Catatan', arch.reason || '-'],
+            ['Saldo Kas Siswa', arch.summary?.saldoKasSiswa ?? 0],
+            ['Pemasukan Manual', arch.summary?.totalIncome ?? 0],
+            ['Pengeluaran', arch.summary?.totalExpense ?? 0],
+            ['SALDO AKHIR', arch.summary?.balance ?? 0],
+          ],
+        },
+        {
+          name: 'Buku Kas',
+          headers: ['Tanggal', 'Jenis', 'Kategori', 'Target', 'Item', 'Qty', 'Satuan', 'Nominal', 'Total', 'Catatan'],
+          rows: entries.map((e: any) => [
+            e.date ? new Date(e.date).toLocaleDateString('id-ID') : '-',
+            e.type === 'INCOME' ? 'Pemasukan' : 'Pengeluaran',
+            e.category || '-',
+            e.targetName || '-',
+            e.itemName || '-',
+            e.qty || 1,
+            e.unit || 'pcs',
+            e.amount || 0,
+            (e.qty || 1) * (e.amount || 0),
+            e.notes || '-',
+          ]),
+        },
+        {
+          name: 'Rekap Periode',
+          headers: ['Periode', 'Label', 'Sudah Bayar', 'Total Terkumpul'],
+          rows: arPeriods.map((p: any) => {
+            const paid = arPayments.filter((x: any) => x.periodId === p.id && x.paid).length;
+            return [p.periodNumber, p.label, paid, paid * settingAmt];
+          }),
+        },
+      ]
+    );
+    showToast('Rincian arsip kas diexport ke Excel!', 'success');
   };
 
   const handleTogglePayment = async (student: UserProfile) => {
@@ -598,8 +930,24 @@ export const KasModule: React.FC = () => {
     return s.displayName.toLowerCase().includes(q) || s.role.toLowerCase().includes(q);
   });
 
-  const filteredCashEntries = cashEntries
+  const filteredCashEntries = [...cashEntries]
     .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+
+  const mergedArchives = React.useMemo(() => {
+    const map = new Map<string, KasArchiveRecord>();
+    firebaseArchives.forEach(a => map.set(a.id, { ...a, source: 'firebase' }));
+    sheetArchives.forEach(s => {
+      const existing = map.get(s.id);
+      if (existing) {
+        map.set(s.id, { ...existing, sheetSyncedAt: s.sheetSyncedAt || existing.sheetSyncedAt });
+      } else {
+        map.set(s.id, { ...s, source: 'sheet' });
+      }
+    });
+    return Array.from(map.values()).sort(
+      (a, b) => new Date(b.archivedAt || 0).getTime() - new Date(a.archivedAt || 0).getTime()
+    );
+  }, [firebaseArchives, sheetArchives]);
 
   const handleExportBukuKas = () => {
     const sheet1 = {
@@ -676,24 +1024,34 @@ export const KasModule: React.FC = () => {
             </div>
           </div>
 
-          {canManage && kasSetting && (
+          {canManage && (
             <div className="flex items-center gap-2 flex-wrap">
-              <button onClick={handleToggleActive}
-                className={`px-3 py-2 rounded-xl font-bold text-xs flex items-center gap-1.5 shadow-lg ${
-                  kasSetting.active ? 'bg-amber-500 hover:bg-amber-600 text-slate-950'
-                    : 'bg-emerald-500 hover:bg-emerald-600 text-white'
-                }`}>
-                {kasSetting.active ? <PowerOff className="w-3.5 h-3.5" /> : <Power className="w-3.5 h-3.5" />}
-                {kasSetting.active ? 'Nonaktifkan' : 'Aktifkan'}
-              </button>
-              <button onClick={() => setIsEditing(!isEditing)}
-                className="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold text-xs flex items-center gap-1.5 border border-white/20">
-                <Settings2 className="w-3.5 h-3.5" /> Pengaturan
-              </button>
-              <button onClick={handleResetKas}
-                className="px-3 py-2 rounded-xl bg-rose-500/80 hover:bg-rose-600 text-white font-bold text-xs flex items-center gap-1.5">
-                <Trash2 className="w-3.5 h-3.5" /> Reset
-              </button>
+              {kasSetting && (
+                <>
+                  <button onClick={handleToggleActive}
+                    className={`px-3 py-2 rounded-xl font-bold text-xs flex items-center gap-1.5 shadow-lg ${
+                      kasSetting.active ? 'bg-amber-500 hover:bg-amber-600 text-slate-950'
+                        : 'bg-emerald-500 hover:bg-emerald-600 text-white'
+                    }`}>
+                    {kasSetting.active ? <PowerOff className="w-3.5 h-3.5" /> : <Power className="w-3.5 h-3.5" />}
+                    {kasSetting.active ? 'Nonaktifkan' : 'Aktifkan'}
+                  </button>
+                  <button onClick={() => setIsEditing(!isEditing)}
+                    className="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold text-xs flex items-center gap-1.5 border border-white/20">
+                    <Settings2 className="w-3.5 h-3.5" /> Pengaturan
+                  </button>
+                </>
+              )}
+              {(kasSetting || cashEntries.length > 0) && (
+                <button
+                  type="button"
+                  onClick={openArchiveModal}
+                  className="px-3 py-2 rounded-xl bg-indigo-500 hover:bg-indigo-600 text-white font-bold text-xs flex items-center gap-1.5 shadow-lg"
+                  title="Simpan kas saat ini ke Arsip Kas (aman, dapat dipanggil kembali & sinkron ke Google Sheet)"
+                >
+                  <Archive className="w-3.5 h-3.5" /> Arsipkan Kas
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -704,48 +1062,60 @@ export const KasModule: React.FC = () => {
           <div className="p-4 rounded-2xl bg-gradient-to-br from-emerald-500 to-emerald-700 text-white shadow-md">
             <DollarSign className="w-5 h-5 mb-1 opacity-90" />
             <p className="text-[10px] font-bold uppercase opacity-90">Saldo Akhir</p>
-            <p className="text-lg font-black">Rp {saldoAkhir.toLocaleString('id-ID')}</p>
+            <p className="text-lg font-black tabular-nums">Rp {saldoAkhir.toLocaleString('id-ID')}</p>
           </div>
-          <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 shadow-sm">
-            <ArrowDownCircle className="w-5 h-5 text-emerald-600 mb-1" />
-            <p className="text-[10px] font-semibold text-emerald-700">Pemasukan</p>
-            <p className="text-base font-black text-emerald-800">Rp {totalIncome.toLocaleString('id-ID')}</p>
-            <p className="text-[9px] text-emerald-600 mt-0.5">Kas siswa: Rp {saldoKasSiswa.toLocaleString('id-ID')}</p>
+          <div className="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30 shadow-sm">
+            <ArrowDownCircle className="w-5 h-5 text-emerald-600 dark:text-emerald-400 mb-1" />
+            <p className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">Pemasukan</p>
+            <p className="text-base font-black text-emerald-800 dark:text-emerald-200 tabular-nums">Rp {totalIncome.toLocaleString('id-ID')}</p>
+            <p className="text-[9px] text-emerald-600 dark:text-emerald-400 mt-0.5 tabular-nums">Kas siswa: Rp {saldoKasSiswa.toLocaleString('id-ID')}</p>
           </div>
-          <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 shadow-sm">
-            <ArrowUpCircle className="w-5 h-5 text-rose-600 mb-1" />
-            <p className="text-[10px] font-semibold text-rose-700">Pengeluaran</p>
-            <p className="text-base font-black text-rose-800">Rp {totalExpense.toLocaleString('id-ID')}</p>
+          <div className="p-4 rounded-2xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 shadow-sm">
+            <ArrowUpCircle className="w-5 h-5 text-rose-600 dark:text-rose-400 mb-1" />
+            <p className="text-[10px] font-semibold text-rose-700 dark:text-rose-300">Pengeluaran</p>
+            <p className="text-base font-black text-rose-800 dark:text-rose-200 tabular-nums">Rp {totalExpense.toLocaleString('id-ID')}</p>
           </div>
-          <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-sm">
-            <TrendingUp className="w-5 h-5 text-slate-600 mb-1" />
-            <p className="text-[10px] font-semibold text-slate-600">Capaian Kas</p>
-            <p className="text-base font-black text-slate-800">{activePct}%</p>
-            <p className="text-[9px] text-slate-500 mt-0.5">{activePeriodPayments.length}/{students.length} periode aktif</p>
+          <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-sm">
+            <TrendingUp className="w-5 h-5 text-slate-600 dark:text-slate-300 mb-1" />
+            <p className="text-[10px] font-semibold text-slate-600 dark:text-slate-400">Capaian Kas</p>
+            <p className="text-base font-black text-slate-800 dark:text-white tabular-nums">{activePct}%</p>
+            <p className="text-[9px] text-slate-500 dark:text-slate-400 mt-0.5">{activePeriodPayments.length}/{students.length} periode aktif</p>
           </div>
         </div>
       )}
 
-      {kasSetting && (
-        <div className="flex items-center gap-2 flex-wrap">
-          <button onClick={() => setActiveTab('periode')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 ${
-              activeTab === 'periode' ? 'bg-amber-500 text-slate-950 shadow-sm' : 'bg-white text-slate-600 border border-slate-200'
-            }`}>
-            <Users className="w-3.5 h-3.5" /> Periode & Centang Kas
-          </button>
-          <button onClick={() => setActiveTab('buku-kas')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 ${
-              activeTab === 'buku-kas' ? 'bg-amber-500 text-slate-950 shadow-sm' : 'bg-white text-slate-600 border border-slate-200'
-            }`}>
-            <BookOpen className="w-3.5 h-3.5" /> Buku Kas (Pemasukan/Pengeluaran)
-          </button>
+      <div className="flex items-center gap-2 flex-wrap">
+        <button onClick={() => setActiveTab('periode')}
+          className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 ${
+            activeTab === 'periode'
+              ? 'bg-amber-500 text-slate-950 shadow-sm'
+              : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
+          }`}>
+          <Users className="w-3.5 h-3.5" /> Periode &amp; Centang Kas
+        </button>
+        <button onClick={() => setActiveTab('buku-kas')}
+          className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 ${
+            activeTab === 'buku-kas'
+              ? 'bg-amber-500 text-slate-950 shadow-sm'
+              : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
+          }`}>
+          <BookOpen className="w-3.5 h-3.5" /> Buku Kas (Pemasukan/Pengeluaran)
+        </button>
+        <button onClick={() => setActiveTab('arsip')}
+          className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 ${
+            activeTab === 'arsip'
+              ? 'bg-indigo-600 text-white shadow-sm'
+              : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
+          }`}>
+          <Archive className="w-3.5 h-3.5" /> Arsip Kas ({mergedArchives.length})
+        </button>
+        {kasSetting && (
           <button onClick={handleExportBukuKas}
             className="ml-auto px-3 py-2 rounded-xl bg-blue-500 hover:bg-blue-600 text-white font-bold text-xs flex items-center gap-1.5">
             <Download className="w-3.5 h-3.5" /> Export Excel
           </button>
-        </div>
-      )}
+        )}
+      </div>
 
       {activeTab === 'periode' && kasSetting && kasSetting.active && (
         <>
@@ -1101,36 +1471,221 @@ export const KasModule: React.FC = () => {
         </>
       )}
 
-      {!kasSetting && (
-        <div className="p-8 rounded-3xl bg-white border border-slate-200 shadow-sm text-center">
+      {!kasSetting && activeTab !== 'arsip' && (
+        <div className="p-8 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-sm text-center">
           <Wallet className="w-16 h-16 mx-auto text-slate-300 mb-3" />
-          <h3 className="text-base font-extrabold text-slate-800">
-            {canManage ? 'Fitur Kas Belum Diaktifkan' : 'Kas Belum Diaktifkan'}
+          <h3 className="text-base font-extrabold text-slate-800 dark:text-white">
+            {canManage ? 'Fitur Kas Aktif Belum Dibuka' : 'Kas Belum Diaktifkan'}
           </h3>
-          <p className="text-xs text-slate-500 mt-1 max-w-lg mx-auto">
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-lg mx-auto">
             {canManage
-              ? 'Kas adalah kesepakatan kelas. Sebelum diaktifkan, pastikan nominal dan periode pengumpulan sudah disepakati bersama.'
-              : 'Bendahara belum mengaktifkan fitur kas untuk kelas ini.'}
+              ? 'Aktifkan siklus kas baru, atau buka tab Arsip Kas untuk memanggil kembali arsip dari Firebase maupun Google Sheet.'
+              : 'Bendahara belum mengaktifkan fitur kas aktif saat ini. Anda tetap dapat melihat riwayat di tab Arsip Kas.'}
           </p>
-          {canManage && (
-            <button onClick={() => setIsActivating(true)}
-              className="mt-4 px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-bold text-xs inline-flex items-center gap-2 shadow-md">
-              <Power className="w-4 h-4" /> Aktifkan Fitur Kas
+          <div className="mt-4 flex items-center justify-center gap-2 flex-wrap">
+            {canManage && (
+              <button onClick={() => setIsActivating(true)}
+                className="px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-bold text-xs inline-flex items-center gap-2 shadow-md">
+                <Power className="w-4 h-4" /> Aktifkan Fitur Kas Baru
+              </button>
+            )}
+            <button onClick={() => setActiveTab('arsip')}
+              className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs inline-flex items-center gap-2 shadow-md">
+              <Archive className="w-4 h-4" /> Buka Arsip Kas ({mergedArchives.length})
             </button>
-          )}
+          </div>
         </div>
       )}
 
-      {kasSetting && !kasSetting.active && (
-        <div className="p-8 rounded-3xl bg-amber-50 border-2 border-amber-300 text-center">
+      {kasSetting && !kasSetting.active && activeTab !== 'arsip' && (
+        <div className="p-8 rounded-3xl bg-amber-50 dark:bg-amber-500/10 border-2 border-amber-300 dark:border-amber-500/40 text-center">
           <PowerOff className="w-14 h-14 mx-auto text-amber-500 mb-3" />
-          <h3 className="text-base font-extrabold text-amber-900">Fitur Kas Nonaktif</h3>
-          <p className="text-xs text-amber-700 mt-1">Data historis tetap tersimpan.</p>
+          <h3 className="text-base font-extrabold text-amber-900 dark:text-amber-200">Fitur Kas Nonaktif</h3>
+          <p className="text-xs text-amber-700 dark:text-amber-300 mt-1">Data historis tetap tersimpan dan dapat diarsipkan kapan saja.</p>
           {canManage && (
             <button onClick={handleToggleActive}
               className="mt-4 px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-bold text-xs inline-flex items-center gap-2">
               <Power className="w-4 h-4" /> Aktifkan Kembali
             </button>
+          )}
+        </div>
+      )}
+
+      {activeTab === 'arsip' && (
+        <div className="space-y-4">
+          <div className="p-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div>
+              <h3 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
+                <Archive className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                Arsip Kas &amp; Sinkronisasi Firebase / Google Sheet
+              </h3>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                Kas lama yang ditutup tersimpan aman di Firebase &amp; Google Sheet. Panggil kembali kapan saja tanpa menghapus data secara permanen.
+              </p>
+            </div>
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={() => loadFirebaseArchives(activeClass?.id)}
+                disabled={loadingArchives}
+                className="px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs flex items-center gap-1.5"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingArchives ? 'animate-spin' : ''}`} />
+                Refresh Firebase
+              </button>
+              <button
+                type="button"
+                onClick={handlePullSheetArchives}
+                disabled={pullingSheetArchives}
+                className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs disabled:opacity-50"
+              >
+                <CloudDownload className="w-3.5 h-3.5" />
+                {pullingSheetArchives ? 'Menarik Sheet...' : 'Tarik Arsip dari Sheet'}
+              </button>
+              {canManage && (
+                <button
+                  type="button"
+                  onClick={handleSyncActiveKasToSheet}
+                  disabled={syncingKasSheet}
+                  className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs disabled:opacity-50"
+                >
+                  <CloudUpload className="w-3.5 h-3.5" />
+                  {syncingKasSheet ? 'Menyinkron...' : 'Sinkron Kas ke Sheet'}
+                </button>
+              )}
+              {canManage && (kasSetting || cashEntries.length > 0) && (
+                <button
+                  type="button"
+                  onClick={openArchiveModal}
+                  className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs"
+                >
+                  <Archive className="w-3.5 h-3.5" /> Arsipkan Kas Aktif
+                </button>
+              )}
+            </div>
+          </div>
+
+          {loadingArchives && mergedArchives.length === 0 ? (
+            <div className="p-10 text-center bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-700 text-xs text-slate-400">
+              Memuat arsip kas dari Firebase...
+            </div>
+          ) : mergedArchives.length === 0 ? (
+            <div className="p-12 text-center bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-700">
+              <Archive className="w-12 h-12 mx-auto text-slate-300 mb-3" />
+              <h4 className="text-sm font-extrabold text-slate-700 dark:text-slate-200">Belum Ada Arsip Kas</h4>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-md mx-auto">
+                Klik &ldquo;Arsipkan Kas&rdquo; untuk menutup buku dan menyimpan seluruh periode &amp; transaksi secara aman, atau &ldquo;Tarik Arsip dari Sheet&rdquo; jika sudah pernah dicadangkan di Apps Script.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {mergedArchives.map(arch => (
+                <div
+                  key={arch.id}
+                  className="p-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-sm space-y-4"
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h4 className="text-base font-black text-slate-900 dark:text-white">{arch.title}</h4>
+                        <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-md border ${
+                          arch.source === 'sheet'
+                            ? 'bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-500/20 dark:text-emerald-300'
+                            : 'bg-indigo-100 text-indigo-800 border-indigo-300 dark:bg-indigo-500/20 dark:text-indigo-300'
+                        }`}>
+                          {arch.source === 'sheet' ? 'Dari Google Sheet' : 'Tersimpan di Firebase'}
+                        </span>
+                        {arch.sheetSyncedAt && (
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-blue-100 text-blue-800 border border-blue-200 dark:bg-blue-500/20 dark:text-blue-300 dark:border-blue-500/40">
+                            Tersinkron Sheet
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Diarsipkan {arch.archivedAt ? new Date(arch.archivedAt).toLocaleString('id-ID') : '-'} oleh <strong>{arch.archivedBy || '-'}</strong>
+                      </p>
+                      {arch.reason && (
+                        <p className="text-xs text-slate-600 dark:text-slate-300 italic">&ldquo;{arch.reason}&rdquo;</p>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-2 flex-wrap shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setDetailArchive(arch)}
+                        className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs flex items-center gap-1"
+                      >
+                        <Eye className="w-3.5 h-3.5" /> Rincian
+                      </button>
+                      {canManage && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleRestoreArchive(arch)}
+                            disabled={restoringArchiveId === arch.id}
+                            className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs disabled:opacity-50"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            {restoringArchiveId === arch.id ? 'Memanggil...' : 'Panggil Kembali'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleSyncSingleArchiveToSheet(arch)}
+                            disabled={syncingArchiveId === arch.id}
+                            className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs disabled:opacity-50"
+                          >
+                            <CloudUpload className="w-3.5 h-3.5" />
+                            {syncingArchiveId === arch.id ? 'Mengirim...' : 'Sinkron Sheet'}
+                          </button>
+                          {arch.source !== 'sheet' && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteArchive(arch)}
+                              className="p-1.5 rounded-xl text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-500/10"
+                              title="Hapus arsip ini dari Firebase"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                    <div className="p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30">
+                      <p className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300">Saldo Akhir</p>
+                      <p className="text-sm font-black font-mono tabular-nums text-emerald-900 dark:text-emerald-100">
+                        Rp {(arch.summary?.balance ?? 0).toLocaleString('id-ID')}
+                      </p>
+                    </div>
+                    <div className="p-3 rounded-2xl bg-blue-50 dark:bg-blue-500/10 border border-blue-200 dark:border-blue-500/30">
+                      <p className="text-[10px] font-bold text-blue-700 dark:text-blue-300">Kas Siswa ({arch.summary?.paidCount ?? 0}x)</p>
+                      <p className="text-sm font-black font-mono tabular-nums text-blue-900 dark:text-blue-100">
+                        Rp {(arch.summary?.saldoKasSiswa ?? 0).toLocaleString('id-ID')}
+                      </p>
+                    </div>
+                    <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                      <p className="text-[10px] font-bold text-slate-600 dark:text-slate-300">Pemasukan Manual</p>
+                      <p className="text-sm font-black font-mono tabular-nums text-slate-900 dark:text-white">
+                        Rp {(arch.summary?.totalIncome ?? 0).toLocaleString('id-ID')}
+                      </p>
+                    </div>
+                    <div className="p-3 rounded-2xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30">
+                      <p className="text-[10px] font-bold text-rose-700 dark:text-rose-300">Pengeluaran</p>
+                      <p className="text-sm font-black font-mono tabular-nums text-rose-900 dark:text-rose-100">
+                        Rp {(arch.summary?.totalExpense ?? 0).toLocaleString('id-ID')}
+                      </p>
+                    </div>
+                  </div>
+
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Termuat: <strong>{arch.summary?.periodCount ?? (arch.periods?.length || 0)} periode kas</strong> •{' '}
+                    <strong>{arch.summary?.entryCount ?? (arch.cashEntries?.length || 0)} transaksi buku kas</strong>
+                  </p>
+                </div>
+              ))}
+            </div>
           )}
         </div>
       )}
@@ -1386,6 +1941,267 @@ export const KasModule: React.FC = () => {
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* MODAL ARSIPKAN KAS SAAT INI */}
+      {isArchiveModalOpen && canManage && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 bg-slate-950/75 backdrop-blur-sm overflow-y-auto">
+          <form
+            onSubmit={handleArchiveCurrentKas}
+            className="w-full max-w-lg bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-700 p-6 my-auto space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+                <Archive className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
+                Arsipkan Kas Saat Ini
+              </h3>
+              <button
+                type="button"
+                onClick={() => setIsArchiveModalOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-3.5 rounded-2xl bg-indigo-50 dark:bg-indigo-500/10 border border-indigo-200 dark:border-indigo-500/30 text-xs text-indigo-950 dark:text-indigo-100 space-y-1">
+              <p className="font-black">Snapshot Data yang Akan Diarsipkan Aman:</p>
+              <p>
+                • {periods.length} periode kas ({totalPaidCount} pembayaran siswa terverifikasi)
+              </p>
+              <p>• {cashEntries.length} transaksi buku kas</p>
+              <p className="font-mono tabular-nums">
+                • Saldo Akhir: <strong>Rp {saldoAkhir.toLocaleString('id-ID')}</strong>
+              </p>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                Nama / Judul Arsip <span className="text-rose-500">*</span>
+              </label>
+              <input
+                type="text"
+                required
+                value={archiveTitle}
+                onChange={e => setArchiveTitle(e.target.value)}
+                placeholder="Contoh: Kas Produksi Teater Semester Ganjil"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-white"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                Alasan / Catatan Penutupan Buku
+              </label>
+              <textarea
+                rows={2}
+                value={archiveReason}
+                onChange={e => setArchiveReason(e.target.value)}
+                placeholder="Misal: Penutupan siklus pementasan tahap 1 & arsip LPJ..."
+                className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
+              />
+            </div>
+
+            <div className="space-y-2 text-xs text-slate-700 dark:text-slate-200">
+              <label className="flex items-start gap-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={clearAfterArchive}
+                  onChange={e => setClearAfterArchive(e.target.checked)}
+                  className="mt-0.5 rounded"
+                />
+                <span>
+                  Kosongkan kas aktif setelah tersimpan di Arsip Firebase (memulai siklus kas baru; data tetap bisa dipanggil kembali kapan saja)
+                </span>
+              </label>
+              <label className="flex items-start gap-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={syncAfterArchive}
+                  onChange={e => setSyncAfterArchive(e.target.checked)}
+                  className="mt-0.5 rounded"
+                />
+                <span>
+                  Langsung sinkronkan arsip ke Google Sheet &amp; Apps Script (tab Kas_Arsip &amp; Kas_Laporan)
+                </span>
+              </label>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => setIsArchiveModalOpen(false)}
+                className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={archivingKas}
+                className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs flex items-center gap-1.5 disabled:opacity-50"
+              >
+                <Archive className="w-3.5 h-3.5" />
+                {archivingKas ? 'Mengarsipkan...' : 'Simpan ke Arsip Kas'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* MODAL RINCIAN ARSIP KAS */}
+      {detailArchive && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 bg-slate-950/75 backdrop-blur-sm overflow-y-auto">
+          <div className="w-full max-w-3xl bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-700 flex flex-col max-h-[90vh] overflow-hidden my-auto">
+            <div className="p-5 bg-gradient-to-r from-indigo-900 to-slate-900 text-white flex items-center justify-between gap-3 shrink-0">
+              <div>
+                <h3 className="text-base font-black">{detailArchive.title}</h3>
+                <p className="text-[11px] text-slate-300 mt-0.5">
+                  Diarsipkan {new Date(detailArchive.archivedAt).toLocaleString('id-ID')} oleh {detailArchive.archivedBy}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleExportArchiveXLSX(detailArchive)}
+                  className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1.5"
+                >
+                  <Download className="w-3.5 h-3.5" /> Excel Arsip
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDetailArchive(null)}
+                  className="p-1.5 rounded-lg hover:bg-white/15"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-5 flex-1">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30">
+                  <p className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300">Saldo Akhir</p>
+                  <p className="text-sm font-black font-mono tabular-nums text-emerald-900 dark:text-emerald-100">
+                    Rp {(detailArchive.summary?.balance ?? 0).toLocaleString('id-ID')}
+                  </p>
+                </div>
+                <div className="p-3 rounded-2xl bg-blue-50 dark:bg-blue-500/10 border border-blue-200 dark:border-blue-500/30">
+                  <p className="text-[10px] font-bold text-blue-700 dark:text-blue-300">Kas Siswa</p>
+                  <p className="text-sm font-black font-mono tabular-nums text-blue-900 dark:text-blue-100">
+                    Rp {(detailArchive.summary?.saldoKasSiswa ?? 0).toLocaleString('id-ID')}
+                  </p>
+                </div>
+                <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                  <p className="text-[10px] font-bold text-slate-600 dark:text-slate-300">Pemasukan</p>
+                  <p className="text-sm font-black font-mono tabular-nums text-slate-900 dark:text-white">
+                    Rp {(detailArchive.summary?.totalIncome ?? 0).toLocaleString('id-ID')}
+                  </p>
+                </div>
+                <div className="p-3 rounded-2xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30">
+                  <p className="text-[10px] font-bold text-rose-700 dark:text-rose-300">Pengeluaran</p>
+                  <p className="text-sm font-black font-mono tabular-nums text-rose-900 dark:text-rose-100">
+                    Rp {(detailArchive.summary?.totalExpense ?? 0).toLocaleString('id-ID')}
+                  </p>
+                </div>
+              </div>
+
+              <div>
+                <h4 className="text-xs font-black uppercase text-slate-600 dark:text-slate-300 mb-2">
+                  Periode Kas ({detailArchive.periods?.length || 0})
+                </h4>
+                {!detailArchive.periods || detailArchive.periods.length === 0 ? (
+                  <p className="text-xs text-slate-400 italic">Tidak ada periode kas dalam arsip ini.</p>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {detailArchive.periods.map((p: any) => {
+                      const paidCnt = (detailArchive.payments || []).filter((x: any) => x.periodId === p.id && x.paid).length;
+                      return (
+                        <div key={p.id} className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-between text-xs">
+                          <div>
+                            <p className="font-bold text-slate-900 dark:text-white">{p.label}</p>
+                            <p className="text-[10px] text-slate-500">Periode {p.periodNumber}</p>
+                          </div>
+                          <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">
+                            {paidCnt} bayar
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <h4 className="text-xs font-black uppercase text-slate-600 dark:text-slate-300 mb-2">
+                  Transaksi Buku Kas ({detailArchive.cashEntries?.length || 0})
+                </h4>
+                {!detailArchive.cashEntries || detailArchive.cashEntries.length === 0 ? (
+                  <p className="text-xs text-slate-400 italic">Tidak ada entri buku kas dalam arsip ini.</p>
+                ) : (
+                  <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-slate-700">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-bold">
+                        <tr>
+                          <th className="py-2.5 px-3">Tanggal</th>
+                          <th className="py-2.5 px-3">Jenis</th>
+                          <th className="py-2.5 px-3">Item</th>
+                          <th className="py-2.5 px-3 text-right">Total</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                        {detailArchive.cashEntries.map((e: any, idx: number) => (
+                          <tr key={e.id || idx}>
+                            <td className="py-2 px-3 font-mono text-[10px] text-slate-500">
+                              {e.date ? new Date(e.date).toLocaleDateString('id-ID') : '-'}
+                            </td>
+                            <td className="py-2 px-3">
+                              <span className={`text-[10px] font-bold px-2 py-0.5 rounded ${
+                                e.type === 'INCOME' ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'
+                              }`}>
+                                {e.type === 'INCOME' ? 'Masuk' : 'Keluar'}
+                              </span>
+                            </td>
+                            <td className="py-2 px-3 font-semibold text-slate-800 dark:text-slate-200">
+                              {e.itemName} ({e.qty} {e.unit})
+                            </td>
+                            <td className={`py-2 px-3 text-right font-mono font-bold tabular-nums ${
+                              e.type === 'INCOME' ? 'text-emerald-600' : 'text-rose-600'
+                            }`}>
+                              {e.type === 'INCOME' ? '+' : '-'}Rp {((e.qty || 1) * (e.amount || 0)).toLocaleString('id-ID')}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="p-4 border-t border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 flex justify-between items-center gap-2 shrink-0">
+              {canManage && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = detailArchive;
+                    setDetailArchive(null);
+                    handleRestoreArchive(target);
+                  }}
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1.5"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" /> Panggil Kembali ke Kas Aktif
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setDetailArchive(null)}
+                className="ml-auto px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300"
+              >
+                Tutup
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

@@ -18,8 +18,15 @@ import {
   PerformanceRubricScores,
   resolveAccumulationWeights,
 } from '../../core/gradingEngine';
-import { AssessmentRecord, ProductionStage, UserProfile } from '../../core/types';
-import { fetchUsersByClass, invalidateUsersCache, recordAuditLog } from '../../services/firestoreService';
+import { AssessmentRecord, GradeRevisionRequest, ProductionStage, UserProfile } from '../../core/types';
+import {
+  fetchUsersByClass,
+  invalidateUsersCache,
+  recordAuditLog,
+  subscribeMyGradeRevisionRequests,
+  markGradeRevisionCompleted,
+  notifyTeachers,
+} from '../../services/firestoreService';
 import { collection, query, where, doc } from 'firebase/firestore';
 import { qOnSnapshot, qSetDoc } from '../../core/firestoreQueue';
 import {
@@ -106,6 +113,7 @@ export const AssessmentModule: React.FC = () => {
   // State Modal Siapa Menilai Siapa
   const [isWhoModalOpen, setIsWhoModalOpen] = useState(false);
   const [whoSearchQuery, setWhoSearchQuery] = useState('');
+  const [myRevisionRequests, setMyRevisionRequests] = useState<GradeRevisionRequest[]>([]);
 
   const canManageAll = isGuruPengampu || isAdminRole;
 
@@ -168,6 +176,12 @@ export const AssessmentModule: React.FC = () => {
 
     return () => { u1(); uWeights(); u2(); uSheet(); };
   }, [activeClass]);
+
+  useEffect(() => {
+    if (!user?.uid) return;
+    const unsub = subscribeMyGradeRevisionRequests(user.uid, setMyRevisionRequests);
+    return () => unsub();
+  }, [user?.uid]);
 
   const savedGroupPerformance = React.useMemo(
     () => extractGroupPerformanceScore(stageConfig, allAssessments),
@@ -237,6 +251,24 @@ export const AssessmentModule: React.FC = () => {
     }
   };
 
+  const findExistingAssessmentFor = (studentId: string) => {
+    const customId = `${user?.uid}_${studentId}_${selectedStage}`;
+    return allAssessments.find(
+      a => a.id === customId || (a.studentId === studentId && a.stage === selectedStage && a.assessorId === user?.uid)
+    );
+  };
+
+  const findApprovedRevisionFor = (studentId: string, assessmentId?: string) => {
+    return myRevisionRequests.find(
+      r =>
+        r.classId === activeClass?.id &&
+        r.requestType === 'EDIT_GIVEN' &&
+        r.status === 'APPROVED' &&
+        ((assessmentId && r.targetAssessmentId === assessmentId) ||
+          (r.targetStudentId === studentId && r.stage === selectedStage))
+    );
+  };
+
   const openGrading = (s: UserProfile) => {
     const aStatus = isAssessmentOpen(stageConfig?.stageDeadlines, selectedStage, stageConfig?.currentStage);
     if (!canManageAll && !aStatus.open) {
@@ -250,6 +282,20 @@ export const AssessmentModule: React.FC = () => {
     if (!canGradeStudent(s)) {
       showToast('Anda tidak berwenang menilai siswa ini.', 'warning');
       return;
+    }
+    const existing = findExistingAssessmentFor(s.uid);
+    const approvedRev = findApprovedRevisionFor(s.uid, existing?.id);
+    const isUnlocked = Boolean(existing && (existing.isFinal === false || approvedRev));
+    if (existing && !canManageAll && !isUnlocked) {
+      showToast('Nilai untuk siswa ini sudah terkunci. Ajukan izin ubah nilai kepada guru melalui menu Nilai Saya.', 'info');
+      return;
+    }
+    if (existing?.scores && (!drafts[s.uid] || Object.keys(drafts[s.uid]).length === 0)) {
+      const nextDrafts = { ...drafts, [s.uid]: { ...existing.scores } };
+      setDrafts(nextDrafts);
+      if (user && activeClass) {
+        localStorage.setItem(`spppt-drafts-${user.uid}-${activeClass.id}-${selectedStage}`, JSON.stringify(nextDrafts));
+      }
     }
     setSelectedStudent(s);
     setIsModalOpen(true);
@@ -277,11 +323,31 @@ export const AssessmentModule: React.FC = () => {
       let totalScore14 = 0;
       indicators.forEach(ind => { totalScore14 += studentDraft[ind.id]; });
       const avgScore14 = totalScore14 / indicators.length;
-      const totalScore100 = avgScore14 * 25;
+      const totalScore100 = Math.round(avgScore14 * 25 * 10) / 10;
 
       const customId = `${user.uid}_${selectedStudent.uid}_${selectedStage}`;
+      const existingRec = findExistingAssessmentFor(selectedStudent.uid);
+      const approvedRev = findApprovedRevisionFor(selectedStudent.uid, existingRec?.id || customId);
+      const now = new Date().toISOString();
 
-      const assessmentRecord = {
+      if (existingRec) {
+        try {
+          const histRef = doc(collection(db, 'assessmentHistory'));
+          await qSetDoc(histRef, {
+            ...existingRec,
+            id: histRef.id,
+            originalId: customId,
+            supersededAt: now,
+            supersededBy: user.displayName,
+            supersededByUid: user.uid,
+            revisionReason: approvedRev ? 'Revisi siswa atas izin guru' : 'Pembaruan penilaian',
+          });
+        } catch (err) {
+          console.warn('[AssessmentModule] archive history non-fatal:', err);
+        }
+      }
+
+      const assessmentRecord: AssessmentRecord = {
         id: customId,
         classId: activeClass.id,
         studentId: selectedStudent.uid,
@@ -297,8 +363,10 @@ export const AssessmentModule: React.FC = () => {
         scores: studentDraft,
         totalScore: totalScore100,
         isFinal: true,
-        updatedAt: new Date().toISOString(),
-        createdAt: new Date().toISOString()
+        version: existingRec ? (existingRec.version || 1) + 1 : 1,
+        revisionRequestId: approvedRev?.id || existingRec?.revisionRequestId,
+        updatedAt: now,
+        createdAt: existingRec?.createdAt || now,
       };
       const via = await saveAssessmentWithBackup(assessmentRecord, () =>
         qSetDoc(doc(db, 'assessments', customId), assessmentRecord, { merge: true })
@@ -309,6 +377,20 @@ export const AssessmentModule: React.FC = () => {
         showToast('Perangkat offline — nilai masuk antrean & akan otomatis dikirim saat online.', 'info');
       }
 
+      if (approvedRev) {
+        await markGradeRevisionCompleted(approvedRev.id);
+        await notifyTeachers(activeClass.id, {
+          title: `Nilai Diperbarui — ${user.displayName}`,
+          message: `${user.displayName} telah mengirimkan revisi nilai untuk ${selectedStudent.displayName} (${selectedStage}) menjadi ${totalScore100}.`,
+          category: 'Nilai',
+          link: 'rekap-nilai',
+          requestId: approvedRev.id,
+          senderId: user.uid,
+          senderName: user.displayName,
+          actionType: 'GRADE_REVISION_REQUEST',
+        });
+      }
+
       const newDrafts = { ...drafts };
       delete newDrafts[selectedStudent.uid];
       setDrafts(newDrafts);
@@ -316,11 +398,16 @@ export const AssessmentModule: React.FC = () => {
 
       await recordAuditLog({
         userId: user.uid, userName: user.displayName, role: user.role,
-        action: 'ASSESS', targetType: 'Assessment', targetId: selectedStudent.uid,
-        details: `Nilai ${totalScore100} untuk ${selectedStudent.displayName} (${selectedStage})`,
+        action: existingRec ? 'UPDATE' : 'ASSESS', targetType: 'Assessment', targetId: selectedStudent.uid,
+        details: `${existingRec ? 'Revisi ' : ''}Nilai ${totalScore100} untuk ${selectedStudent.displayName} (${selectedStage})`,
       });
 
-      showToast(`Nilai untuk ${selectedStudent.displayName} berhasil dikirim!`, 'success');
+      showToast(
+        approvedRev
+          ? `Nilai revisi untuk ${selectedStudent.displayName} berhasil disimpan!`
+          : `Nilai untuk ${selectedStudent.displayName} berhasil dikirim!`,
+        'success'
+      );
       setIsModalOpen(false);
     } catch (err: any) {
       showToast('Gagal mengirim: ' + err.message, 'error');
@@ -551,13 +638,29 @@ export const AssessmentModule: React.FC = () => {
   };
 
   const getStudentStatus = (studentId: string) => {
-    const hasSubmitted = allAssessments.some(a => a.studentId === studentId && a.stage === selectedStage && a.assessorId === user?.uid);
-    if (hasSubmitted) return { label: 'Sudah Dinilai', color: 'bg-emerald-100 text-emerald-700 border-emerald-300' };
+    const existing = findExistingAssessmentFor(studentId);
+    if (existing) {
+      const approvedRev = findApprovedRevisionFor(studentId, existing.id);
+      if (existing.isFinal === false || approvedRev) {
+        return {
+          label: 'Izin Ubah Disetujui',
+          color: 'bg-purple-100 text-purple-800 border-purple-300 dark:bg-purple-500/20 dark:text-purple-300 dark:border-purple-500/40',
+          isUnlocked: true,
+          isLocked: false,
+        };
+      }
+      return {
+        label: 'Sudah Dinilai',
+        color: 'bg-emerald-100 text-emerald-700 border-emerald-300 dark:bg-emerald-500/20 dark:text-emerald-300 dark:border-emerald-500/40',
+        isUnlocked: false,
+        isLocked: !canManageAll,
+      };
+    }
 
     const hasDraft = drafts[studentId] && Object.keys(drafts[studentId]).length > 0;
-    if (hasDraft) return { label: 'Draf Tersimpan', color: 'bg-amber-100 text-amber-700 border-amber-300' };
+    if (hasDraft) return { label: 'Draf Tersimpan', color: 'bg-amber-100 text-amber-700 border-amber-300', isUnlocked: false, isLocked: false };
 
-    return { label: 'Belum Dinilai', color: 'bg-slate-100 text-slate-500 border-slate-300' };
+    return { label: 'Belum Dinilai', color: 'bg-slate-100 text-slate-500 border-slate-300', isUnlocked: false, isLocked: false };
   };
 
   const filtered = students.filter(s => {
@@ -1063,7 +1166,7 @@ export const AssessmentModule: React.FC = () => {
               {filtered.map(s => {
                 const isTeacherExempt = canManageAll && isTeacherExemptFromGradingRole(s.role);
                 const status = isTeacherExempt
-                  ? { label: 'Ditiadakan Guru', color: 'bg-slate-100 text-slate-600 border-slate-300 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-600' }
+                  ? { label: 'Ditiadakan Guru', color: 'bg-slate-100 text-slate-600 border-slate-300 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-600', isUnlocked: false, isLocked: true }
                   : getStudentStatus(s.uid);
                 const isGradable = canGradeStudent(s);
 
@@ -1083,10 +1186,20 @@ export const AssessmentModule: React.FC = () => {
                       <button
                         onClick={() => openGrading(s)}
                         disabled={!isGradable}
-                        className="flex-1 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs flex items-center justify-center gap-1 disabled:opacity-50 disabled:bg-slate-200 disabled:text-slate-500 dark:disabled:bg-slate-800 dark:disabled:text-slate-400"
+                        className={`flex-1 py-2 rounded-xl font-bold text-xs flex items-center justify-center gap-1 disabled:opacity-50 disabled:bg-slate-200 disabled:text-slate-500 dark:disabled:bg-slate-800 dark:disabled:text-slate-400 ${
+                          status.isUnlocked
+                            ? 'bg-purple-600 hover:bg-purple-700 text-white shadow-sm'
+                            : status.isLocked
+                              ? 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
+                              : 'bg-amber-500 hover:bg-amber-600 text-slate-950'
+                        }`}
                       >
                         {isTeacherExempt ? (
                           <>Penilaian Guru Ditiadakan</>
+                        ) : status.isUnlocked ? (
+                          <><Unlock className="w-3.5 h-3.5" /> Ubah Nilai (Disetujui Guru)</>
+                        ) : status.isLocked ? (
+                          <><Lock className="w-3.5 h-3.5" /> Sudah Dinilai (Terkunci)</>
                         ) : (
                           <><Edit3 className="w-3.5 h-3.5" /> {status.label === 'Sudah Dinilai' ? 'Edit Nilai' : 'Beri Nilai'}</>
                         )}

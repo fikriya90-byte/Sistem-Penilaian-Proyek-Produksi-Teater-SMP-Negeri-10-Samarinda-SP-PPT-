@@ -15,6 +15,7 @@ import {
 } from 'firebase/firestore';
 import { db } from '../../core/firebase';
 import { resolveNotificationLink, isValidModuleForRole } from '../../utils/notificationRoutes';
+import { GradeRevisionChatModal } from '../common/GradeRevisionChatModal';
 
 type FilterType = 'ALL' | 'UNREAD' | 'Tugas' | 'Reminder' | 'Pengumuman' | 'Nilai' | 'Urgent' | 'Sistem' | 'Keuangan' | 'Feedback';
 
@@ -71,6 +72,8 @@ export const NotificationPage: React.FC = () => {
   const [replyTo, setReplyTo] = useState<SystemNotification | null>(null);
   const [replyText, setReplyText] = useState('');
   const [replySending, setReplySending] = useState(false);
+  const [activeRevisionRequestId, setActiveRevisionRequestId] = useState<string | null>(null);
+  const isTeacherOrAdmin = isGuruPengampu || isAdminRole || user?.role === 'Guru Pembina';
 
   // Menu navigasi dari parent
   const onNavigate = (module: string) => {
@@ -119,10 +122,15 @@ export const NotificationPage: React.FC = () => {
   const unreadCount = notifications.filter(n => !n.read).length;
   const classUnreadCount = (cid: string) => notifications.filter(n => !n.read && n.classId === cid).length;
 
-  // ✅ KLIK NOTIFIKASI → NAVIGASI KE MODUL TARGET
+  // ✅ KLIK NOTIFIKASI → NAVIGASI KE MODUL TARGET ATAU BUKA MODAL CHAT REVISI
   const handleMarkRead = async (n: SystemNotification) => {
     if (!n.read) {
       try { await markNotificationAsRead(n.id); } catch { /* silent */ }
+    }
+
+    if (n.requestId && (!n.link || n.link === 'notifikasi')) {
+      setActiveRevisionRequestId(n.requestId);
+      return;
     }
 
     // Resolve modul target
@@ -419,11 +427,28 @@ export const NotificationPage: React.FC = () => {
                     </h4>
                     <p className="text-xs text-slate-600 dark:text-slate-400 mt-1 leading-relaxed">{n.message}</p>
                     <div className="flex items-center gap-2 mt-3 flex-wrap">
-                      <button onClick={() => handleMarkRead(n)}
-                        className="px-3 py-1.5 rounded-lg bg-amber-50 dark:bg-amber-500/10 hover:bg-amber-100 border border-amber-300 dark:border-amber-500/40 text-amber-700 dark:text-amber-300 font-bold text-[10px] flex items-center gap-1">
-                        <ArrowRight className="w-3 h-3" /> Buka Halaman
-                      </button>
-                      {canReply && (
+                      {n.requestId && (n.actionType === 'GRADE_REVISION_REQUEST' || n.category === 'Nilai') && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            if (!n.read) {
+                              try { await markNotificationAsRead(n.id); } catch { /* silent */ }
+                            }
+                            setActiveRevisionRequestId(n.requestId!);
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-700 text-white font-bold text-[10px] flex items-center gap-1 shadow-xs"
+                        >
+                          <MessageSquare className="w-3 h-3" />
+                          {isTeacherOrAdmin ? 'Chat & Konfirmasi Guru' : 'Buka Chat Revisi'}
+                        </button>
+                      )}
+                      {(!n.requestId || (n.link && n.link !== 'notifikasi')) && (
+                        <button onClick={() => handleMarkRead(n)}
+                          className="px-3 py-1.5 rounded-lg bg-amber-50 dark:bg-amber-500/10 hover:bg-amber-100 border border-amber-300 dark:border-amber-500/40 text-amber-700 dark:text-amber-300 font-bold text-[10px] flex items-center gap-1">
+                          <ArrowRight className="w-3 h-3" /> Buka Halaman
+                        </button>
+                      )}
+                      {canReply && !n.requestId && (
                         <button onClick={() => { setReplyTo(n); setReplyText(''); }}
                           className="px-3 py-1.5 rounded-lg bg-blue-50 dark:bg-blue-500/10 hover:bg-blue-100 border border-blue-300 dark:border-blue-500/40 text-blue-700 dark:text-blue-300 font-bold text-[10px] flex items-center gap-1">
                           <Reply className="w-3 h-3" /> Balas
@@ -504,6 +529,12 @@ export const NotificationPage: React.FC = () => {
             </div>
           </div>
         </div>
+      )}
+      {activeRevisionRequestId && (
+        <GradeRevisionChatModal
+          requestId={activeRevisionRequestId}
+          onClose={() => setActiveRevisionRequestId(null)}
+        />
       )}
     </div>
   );

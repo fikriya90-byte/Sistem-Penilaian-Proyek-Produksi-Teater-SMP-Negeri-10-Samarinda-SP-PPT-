@@ -192,6 +192,7 @@ export function exportStudentGradeDetailPNG(params: StudentDetailImageParams): s
     items: {
       rec: AssessmentRecord;
       scoreBreakdownLines: string[];
+      revisionLines: string[];
       commentLines: string[];
       boxHeight: number;
     }[];
@@ -206,6 +207,12 @@ export function exportStudentGradeDetailPNG(params: StudentDetailImageParams): s
         const breakdownStr = `Indikator: ${formatScoresBreakdown(rec)}`;
         const scoreBreakdownLines = wrapTextLines(mCtx, breakdownStr, INNER_W - 60);
 
+        mCtx.font = '700 15px system-ui, -apple-system, Segoe UI, Roboto, sans-serif';
+        const rev = rec.teacherRevision;
+        const revisionLines = rev
+          ? wrapTextLines(mCtx, `Revisi Guru (${rev.originalScore} -> ${rev.newScore} oleh ${rev.revisedBy}): ${rev.reason}`, INNER_W - 60)
+          : [];
+
         mCtx.font = 'italic 17px system-ui, -apple-system, Segoe UI, Roboto, sans-serif';
         const commentText = rec.comment && rec.comment.trim()
           ? `"${rec.comment.trim()}"`
@@ -215,9 +222,10 @@ export function exportStudentGradeDetailPNG(params: StudentDetailImageParams): s
         const boxHeight =
           64 + // header row (assessor + score badge)
           scoreBreakdownLines.length * 24 +
+          revisionLines.length * 22 +
           commentLines.length * 24 +
           26;
-        return { rec, scoreBreakdownLines, commentLines, boxHeight };
+        return { rec, scoreBreakdownLines, revisionLines, commentLines, boxHeight };
       });
 
     const headerH = 92; // stage title + averages strip
@@ -505,7 +513,7 @@ export function exportStudentGradeDetailPNG(params: StudentDetailImageParams): s
       ctx.fillText('Belum ada penilai yang mengirimkan form evaluasi pada tahap ini.', PAD + 30, itemY + 26);
     } else {
       layout.items.forEach(it => {
-        const { rec, scoreBreakdownLines, commentLines, boxHeight } = it;
+        const { rec, scoreBreakdownLines, revisionLines, commentLines, boxHeight } = it;
         const pred = getPredikat(rec.totalScore);
         const cat = CAT_LABELS[(rec as any).assessorCategory || 'REKAN'] || 'Rekan Kerja';
 
@@ -553,6 +561,16 @@ export function exportStudentGradeDetailPNG(params: StudentDetailImageParams): s
           lineY += 24;
         });
 
+        // Revision lines (if teacher revised)
+        if (revisionLines.length > 0) {
+          ctx.fillStyle = '#B45309';
+          ctx.font = '700 15px system-ui, -apple-system, Segoe UI, Roboto, sans-serif';
+          revisionLines.forEach(ln => {
+            ctx.fillText(ln, PAD + 34, lineY);
+            lineY += 22;
+          });
+        }
+
         // Comment lines
         ctx.fillStyle = rec.comment && rec.comment.trim() ? '#1E293B' : '#94A3B8';
         ctx.font = 'italic 16px system-ui, -apple-system, Segoe UI, Roboto, sans-serif';
@@ -598,12 +616,17 @@ export function exportWhoAssessesWhomPNG(params: WhoAssessesWhomImageParams): st
 
   const limited = assessments.slice(0, 80); // Safeguard reasonable canvas height
   const itemLayouts = limited.map(rec => {
+    mCtx.font = '700 15px system-ui, -apple-system, Segoe UI, Roboto, sans-serif';
+    const rev = rec.teacherRevision;
+    const revisionLines = rev
+      ? wrapTextLines(mCtx, `Revisi Guru (${rev.originalScore} -> ${rev.newScore} oleh ${rev.revisedBy}): ${rev.reason}`, INNER_W - 56)
+      : [];
     mCtx.font = 'italic 16px system-ui, -apple-system, Segoe UI, Roboto, sans-serif';
     const commentLines = rec.comment && rec.comment.trim()
       ? wrapTextLines(mCtx, `"${rec.comment.trim()}"`, INNER_W - 56)
       : ['Tidak ada komentar tambahan.'];
-    const height = 74 + commentLines.length * 22 + 18;
-    return { rec, commentLines, height };
+    const height = 74 + revisionLines.length * 22 + commentLines.length * 22 + 18;
+    return { rec, revisionLines, commentLines, height };
   });
 
   const HEADER_H = 148;
@@ -654,7 +677,7 @@ export function exportWhoAssessesWhomPNG(params: WhoAssessesWhomImageParams): st
     ctx.font = '600 18px system-ui, -apple-system, Segoe UI, Roboto, sans-serif';
     ctx.fillText('Belum ada data penilaian yang sesuai filter.', PAD, y + 40);
   } else {
-    itemLayouts.forEach(({ rec, commentLines, height }) => {
+    itemLayouts.forEach(({ rec, revisionLines, commentLines, height }) => {
       const pred = getPredikat(rec.totalScore);
       const cat = CAT_LABELS[(rec as any).assessorCategory || 'REKAN'] || 'Rekan Kerja';
 
@@ -694,6 +717,14 @@ export function exportWhoAssessesWhomPNG(params: WhoAssessesWhomImageParams): st
       ctx.textAlign = 'left';
 
       let lineY = y + 82;
+      if (revisionLines.length > 0) {
+        ctx.fillStyle = '#B45309';
+        ctx.font = '700 14px system-ui, -apple-system, Segoe UI, Roboto, sans-serif';
+        revisionLines.forEach(ln => {
+          ctx.fillText(ln, PAD + 24, lineY);
+          lineY += 22;
+        });
+      }
       ctx.fillStyle = rec.comment && rec.comment.trim() ? '#334155' : '#94A3B8';
       ctx.font = 'italic 15px system-ui, -apple-system, Segoe UI, Roboto, sans-serif';
       commentLines.forEach(ln => {

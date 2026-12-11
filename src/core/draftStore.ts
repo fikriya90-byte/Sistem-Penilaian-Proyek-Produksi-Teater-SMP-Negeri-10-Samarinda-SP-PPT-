@@ -84,15 +84,22 @@ export function sanitizeNumberInRange(
 }
 
 /**
- * Sanitasi kode kelas (hapus spasi, uppercase, normalkan multiple hyphen)
+ * Sanitasi input kode kelas saat mengetik (hapus spasi, uppercase, normalkan multiple hyphen)
  */
 export function sanitizeClassCode(code: string | undefined | null): string {
   if (!code) return '';
   return code
-    .trim()
     .toUpperCase()
     .replace(/\s+/g, '')
     .replace(/-+/g, '-');
+}
+
+/**
+ * Normalisasi kode kelas untuk perbandingan (abaikan tanda hubung, underscore, spasi, dan huruf besar/kecil)
+ */
+export function normalizeClassCode(code: string | undefined | null): string {
+  if (!code) return '';
+  return String(code).replace(/[\s\-_]+/g, '').trim().toUpperCase();
 }
 
 /**

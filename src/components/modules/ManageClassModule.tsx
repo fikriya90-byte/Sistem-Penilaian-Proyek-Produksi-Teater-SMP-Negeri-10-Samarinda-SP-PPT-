@@ -19,6 +19,7 @@ import {
 } from '../../services/firestoreService';
 import { PhotoUploadModal } from '../common/PhotoUploadModal';
 import { AllClassRecapSection } from './AllClassRecapSection';
+import { normalizeClassCode } from '../../core/draftStore';
 
 interface ManageClassModuleProps {
   embedded?: boolean;
@@ -168,6 +169,15 @@ export const ManageClassModule: React.FC<ManageClassModuleProps> = ({
     if (!user) return;
     if (!formName.trim() || !formCode.trim()) {
       showToast('Nama kelas dan kode kelas wajib diisi.', 'warning');
+      return;
+    }
+    const cleanCode = formCode.trim().toUpperCase();
+    const normCode = normalizeClassCode(cleanCode);
+    const duplicate = classes.find(
+      c => c.id !== editingClass?.id && normalizeClassCode(c.code) === normCode
+    );
+    if (duplicate) {
+      showToast(`Kode kelas "${cleanCode}" sudah dipakai oleh kelas "${duplicate.name}". Gunakan kode lain agar pendaftaran siswa tidak tertukar.`, 'error');
       return;
     }
     setSubmitting(true);

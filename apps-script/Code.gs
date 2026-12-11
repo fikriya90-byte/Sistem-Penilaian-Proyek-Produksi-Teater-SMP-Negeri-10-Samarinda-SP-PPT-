@@ -4,9 +4,10 @@
  * Sistem Penilaian & Manajemen Proyek Produksi Teater SMPN 10 Samarinda
  * ============================================================================
  * Mendukung:
- * 1. Simpan & baca Nilai 360 + Nilai Pertunjukan (tab "Assessments")
+ * 1. Simpan & baca Nilai 360 + Nilai Pertunjukan + Revisi Guru (tab "Assessments")
  * 2. Backup & Restore Modul Ekstra + Batch (tab "Backup_<modul>" dgn auto-chunking)
- * 3. Pengambilan Config Tahapan & Verifikasi Kode Kelas (action=config & classByCode)
+ * 3. Arsip Kas & Laporan Kas Terbaca (tab "Backup_kasArchives", "Kas_Arsip", "Kas_Laporan")
+ * 4. Pengambilan Config Tahapan & Verifikasi Kode Kelas (action=config & classByCode)
  * ============================================================================
  */
 
@@ -29,6 +30,7 @@ var ASSESSMENT_HEADERS = [
   'version',
   'isFinal',
   'comment',
+  'teacherRevision',
   'createdAt',
   'updatedAt'
 ];
@@ -53,6 +55,10 @@ function doGet(e) {
     if (action === 'getExtra') {
       var moduleKey = String(params.module || '').trim();
       return jsonOut_(handleGetExtra_(ss, classId, moduleKey));
+    }
+
+    if (action === 'getKasArchives') {
+      return jsonOut_(handleGetKasArchives_(ss, classId));
     }
 
     // Default: ambil daftar penilaian
@@ -82,6 +88,9 @@ function doPost(e) {
         if (modKey === 'assessments' && modData.assessments && modData.assessments.length) {
           upsertAssessmentBatch_(ss, modData.assessments);
         }
+        if (modKey === 'finance') {
+          writeReadableActiveFinance_(ss, body.classId, body.className, modData);
+        }
         synced.push(modKey);
       }
       return jsonOut_({ ok: true, mode: 'backupBatch', modulesSynced: synced });
@@ -99,7 +108,16 @@ function doPost(e) {
       if (body.module === 'assessments' && body.records && body.records.assessments) {
         upsertAssessmentBatch_(ss, body.records.assessments);
       }
+      if (body.module === 'finance') {
+        writeReadableActiveFinance_(ss, body.classId, body.className, body.records || {});
+      }
       return jsonOut_({ ok: true, mode: 'backupExtra', module: body.module });
+    }
+
+    if (action === 'backupKasArchive') {
+      var archiveObj = body.archive || body;
+      var savedArchive = writeKasArchiveSnapshot_(ss, archiveObj);
+      return jsonOut_({ ok: true, mode: 'backupKasArchive', id: savedArchive.id });
     }
 
     // Default action: 'save' 1 record penilaian
@@ -120,22 +138,42 @@ function doPost(e) {
 function getOrCreateAssessmentsSheet_(ss) {
   var sh = ss.getSheetByName('Assessments');
   if (!sh) {
-    // Jika ada sheet pertama dengan header penilaian lama, gunakan itu atau buat tab Assessments
     var first = ss.getSheets()[0];
     if (first && first.getLastRow() > 0) {
       var firstRow = first.getRange(1, 1, 1, first.getLastColumn()).getValues()[0];
       var joined = firstRow.join('|').toLowerCase();
       if (joined.indexOf('studentid') !== -1 || joined.indexOf('student_id') !== -1 || joined.indexOf('totalscore') !== -1) {
-        return first;
+        sh = first;
       }
     }
-    sh = ss.insertSheet('Assessments');
+    if (!sh) {
+      sh = ss.insertSheet('Assessments');
+    }
   }
   if (sh.getLastRow() === 0) {
     sh.appendRow(ASSESSMENT_HEADERS);
     sh.setFrozenRows(1);
   }
   return sh;
+}
+
+function ensureAssessmentHeaders_(sh) {
+  var lastCol = Math.max(1, sh.getLastColumn());
+  var headers = sh.getRange(1, 1, 1, lastCol).getValues()[0].map(function(h) {
+    return String(h || '').trim();
+  });
+  var missing = [];
+  for (var i = 0; i < ASSESSMENT_HEADERS.length; i++) {
+    if (headers.indexOf(ASSESSMENT_HEADERS[i]) === -1) {
+      missing.push(ASSESSMENT_HEADERS[i]);
+    }
+  }
+  if (missing.length > 0) {
+    var startCol = headers.length + 1;
+    sh.getRange(1, startCol, 1, missing.length).setValues([missing]);
+    headers = headers.concat(missing);
+  }
+  return headers;
 }
 
 function readAssessmentRows_(ss, classId) {
@@ -156,7 +194,7 @@ function readAssessmentRows_(ss, classId) {
       if (!key) continue;
       var val = rowArr[c];
       if (val !== '' && val !== null && val !== undefined) hasValue = true;
-      if ((key === 'scores' || key === 'autoScores') && typeof val === 'string' && val.trim().charAt(0) === '{') {
+      if ((key === 'scores' || key === 'autoScores' || key === 'teacherRevision') && typeof val === 'string' && val.trim().charAt(0) === '{') {
         try { val = JSON.parse(val); } catch (ignore) {}
       }
       obj[key] = val;
@@ -174,10 +212,7 @@ function readAssessmentRows_(ss, classId) {
 function upsertAssessmentRow_(ss, record) {
   var sh = getOrCreateAssessmentsSheet_(ss);
   var lastRow = sh.getLastRow();
-  var lastCol = sh.getLastColumn();
-  var headers = sh.getRange(1, 1, 1, lastCol).getValues()[0].map(function(h) {
-    return String(h || '').trim();
-  });
+  var headers = ensureAssessmentHeaders_(sh);
 
   var recId = String(
     record.id ||
@@ -210,10 +245,7 @@ function upsertAssessmentBatch_(ss, records) {
   if (!records || !records.length) return;
   var sh = getOrCreateAssessmentsSheet_(ss);
   var lastRow = sh.getLastRow();
-  var lastCol = sh.getLastColumn();
-  var headers = sh.getRange(1, 1, 1, lastCol).getValues()[0].map(function(h) {
-    return String(h || '').trim();
-  });
+  var headers = ensureAssessmentHeaders_(sh);
   var idCol = headers.indexOf('id');
 
   var existingMap = {};
@@ -255,6 +287,201 @@ function upsertAssessmentBatch_(ss, records) {
 }
 
 // ============================================================================
+// KAS ARCHIVES & LAPORAN KAS TERBACA
+// ============================================================================
+
+function getOrCreateKasArchiveStoreSheet_(ss) {
+  var sh = ss.getSheetByName('Backup_kasArchives');
+  if (!sh) {
+    sh = ss.insertSheet('Backup_kasArchives');
+  }
+  if (sh.getLastRow() === 0) {
+    sh.appendRow(['ArchiveId', 'ClassId', 'ClassName', 'Title', 'ArchivedAt', 'ChunkIndex', 'TotalChunks', 'JsonSnapshot']);
+    sh.setFrozenRows(1);
+  }
+  return sh;
+}
+
+function getOrCreateKasSummarySheet_(ss) {
+  var sh = ss.getSheetByName('Kas_Arsip');
+  if (!sh) {
+    sh = ss.insertSheet('Kas_Arsip');
+  }
+  if (sh.getLastRow() === 0) {
+    sh.appendRow([
+      'ArchiveId', 'ClassId', 'ClassName', 'Title', 'ArchivedAt', 'ArchivedBy',
+      'Reason', 'TotalIncome', 'TotalExpense', 'KasSiswa', 'Balance', 'PeriodCount', 'EntryCount', 'PaidCount'
+    ]);
+    sh.setFrozenRows(1);
+  }
+  return sh;
+}
+
+function getOrCreateKasLedgerSheet_(ss) {
+  var sh = ss.getSheetByName('Kas_Laporan');
+  if (!sh) {
+    sh = ss.insertSheet('Kas_Laporan');
+  }
+  if (sh.getLastRow() === 0) {
+    sh.appendRow(['ArchiveId', 'ClassId', 'ClassName', 'Title', 'Date', 'Type', 'Category', 'Description', 'Amount', 'RecordedBy']);
+    sh.setFrozenRows(1);
+  }
+  return sh;
+}
+
+function deleteRowsWhereMatch_(sh, colAIndexZero, valA, colBIndexZero, valB) {
+  var lastRow = sh.getLastRow();
+  if (lastRow < 2) return;
+  var data = sh.getRange(2, 1, lastRow - 1, Math.max(colAIndexZero, colBIndexZero || 0) + 1).getValues();
+  for (var r = data.length - 1; r >= 0; r--) {
+    var matchA = String(data[r][colAIndexZero] || '').trim() === valA;
+    var matchB = colBIndexZero === null || colBIndexZero === undefined
+      ? true
+      : String(data[r][colBIndexZero] || '').trim() === valB;
+    if (matchA && matchB) {
+      sh.deleteRow(r + 2);
+    }
+  }
+}
+
+function writeKasArchiveSnapshot_(ss, archive) {
+  if (!archive || !archive.id) {
+    throw new Error('Data arsip kas tidak memiliki id');
+  }
+  var archiveId = String(archive.id).trim();
+  var cid = String(archive.classId || '').trim();
+  var cname = String(archive.className || '').trim();
+  var title = String(archive.title || 'Arsip Kas').trim();
+  var archivedAt = String(archive.archivedAt || new Date().toISOString());
+
+  // 1. Simpan JSON lengkap ber-chunk di Backup_kasArchives
+  var storeSh = getOrCreateKasArchiveStoreSheet_(ss);
+  deleteRowsWhereMatch_(storeSh, 0, archiveId, 1, cid);
+
+  var jsonStr = JSON.stringify(archive);
+  var chunks = [];
+  for (var pos = 0; pos < jsonStr.length; pos += EXTRA_CHUNK_SIZE) {
+    chunks.push(jsonStr.slice(pos, pos + EXTRA_CHUNK_SIZE));
+  }
+  if (chunks.length === 0) chunks.push('{}');
+
+  var storeRows = [];
+  for (var i = 0; i < chunks.length; i++) {
+    storeRows.push([archiveId, cid, cname, title, archivedAt, i + 1, chunks.length, chunks[i]]);
+  }
+  storeSh.getRange(storeSh.getLastRow() + 1, 1, storeRows.length, 8).setValues(storeRows);
+
+  // 2. Simpan ringkasan terbaca manusia di Kas_Arsip
+  var sumSh = getOrCreateKasSummarySheet_(ss);
+  deleteRowsWhereMatch_(sumSh, 0, archiveId, 1, cid);
+  var sm = archive.summary || {};
+  sumSh.appendRow([
+    archiveId,
+    cid,
+    cname,
+    title,
+    archivedAt,
+    String(archive.archivedBy || ''),
+    String(archive.reason || ''),
+    Number(sm.totalIncome || 0),
+    Number(sm.totalExpense || 0),
+    Number(sm.saldoKasSiswa || 0),
+    Number(sm.balance || 0),
+    Number(sm.periodCount || 0),
+    Number(sm.entryCount || 0),
+    Number(sm.paidCount || 0)
+  ]);
+
+  // 3. Simpan rincian transaksi kas ke Kas_Laporan
+  var ledgerSh = getOrCreateKasLedgerSheet_(ss);
+  deleteRowsWhereMatch_(ledgerSh, 0, archiveId, 1, cid);
+  var entries = archive.cashEntries || [];
+  if (entries.length > 0) {
+    var ledgerRows = entries.map(function(e) {
+      return [
+        archiveId,
+        cid,
+        cname,
+        title,
+        String(e.date || ''),
+        String(e.type || ''),
+        String(e.category || ''),
+        String(e.description || ''),
+        Number(e.amount || 0),
+        String(e.recordedByName || '')
+      ];
+    });
+    ledgerSh.getRange(ledgerSh.getLastRow() + 1, 1, ledgerRows.length, 10).setValues(ledgerRows);
+  }
+
+  return { id: archiveId };
+}
+
+function writeReadableActiveFinance_(ss, classId, className, modData) {
+  var cid = String(classId || '').trim();
+  var cname = String(className || '').trim();
+  var ledgerSh = getOrCreateKasLedgerSheet_(ss);
+  deleteRowsWhereMatch_(ledgerSh, 0, 'AKTIF', 1, cid);
+  var entries = (modData && modData.cashEntries) ? modData.cashEntries : [];
+  if (entries.length > 0) {
+    var rows = entries.map(function(e) {
+      return [
+        'AKTIF',
+        cid,
+        cname,
+        'Kas Aktif Saat Ini',
+        String(e.date || ''),
+        String(e.type || ''),
+        String(e.category || ''),
+        String(e.description || ''),
+        Number(e.amount || 0),
+        String(e.recordedByName || '')
+      ];
+    });
+    ledgerSh.getRange(ledgerSh.getLastRow() + 1, 1, rows.length, 10).setValues(rows);
+  }
+}
+
+function handleGetKasArchives_(ss, classId) {
+  var sh = ss.getSheetByName('Backup_kasArchives');
+  if (!sh || sh.getLastRow() < 2) {
+    return { ok: true, archives: [] };
+  }
+  var data = sh.getDataRange().getValues();
+  var cid = String(classId || '').trim();
+  var groups = {};
+
+  for (var i = 1; i < data.length; i++) {
+    var rowCid = String(data[i][1] || '').trim();
+    if (cid && rowCid !== cid) continue;
+    var aid = String(data[i][0] || '').trim();
+    if (!aid) continue;
+    if (!groups[aid]) groups[aid] = [];
+    groups[aid].push({
+      chunkIndex: Number(data[i][5] || 1),
+      chunk: String(data[i][7] || '')
+    });
+  }
+
+  var archives = [];
+  for (var key in groups) {
+    if (!Object.prototype.hasOwnProperty.call(groups, key)) continue;
+    var list = groups[key];
+    list.sort(function(a, b) { return a.chunkIndex - b.chunkIndex; });
+    var rawJson = list.map(function(x) { return x.chunk; }).join('');
+    try {
+      var parsed = JSON.parse(rawJson);
+      archives.push(parsed);
+    } catch (ignore) {}
+  }
+
+  archives.sort(function(a, b) {
+    return new Date(b.archivedAt || 0).getTime() - new Date(a.archivedAt || 0).getTime();
+  });
+  return { ok: true, archives: archives };
+}
+
+// ============================================================================
 // EXTRA BACKUP & CHUNKING HELPERS (Backup_<module>)
 // ============================================================================
 
@@ -283,7 +510,6 @@ function writeExtraSnapshot_(ss, classId, className, modKey, dataObj, syncedAt) 
   var stamp = String(syncedAt || new Date().toISOString());
   var jsonStr = JSON.stringify(dataObj || {});
 
-  // Hapus snapshot lama untuk classId ini agar sheet tetap rapi & hemat sel
   var lastRow = sh.getLastRow();
   if (lastRow >= 2) {
     var existing = sh.getRange(2, 1, lastRow - 1, 1).getValues();
@@ -332,7 +558,6 @@ function handleGetExtra_(ss, classId, modKey) {
   }
   if (matched.length === 0) return { ok: true, records: null };
 
-  // Ambil batch syncedAt terbaru
   var latestStamp = matched[matched.length - 1].syncedAt;
   var latestChunks = matched.filter(function(m) { return m.syncedAt === latestStamp; });
   latestChunks.sort(function(a, b) { return a.chunkIndex - b.chunkIndex; });

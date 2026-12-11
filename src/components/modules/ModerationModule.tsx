@@ -11,15 +11,16 @@ import { db } from '../../core/firebase';
 import { useAuth } from '../../core/authContext';
 import { useToast } from '../common/Toast';
 import { getPredikat, STAGES, normalizeUserRole } from '../../core/constants';
-import { AssessmentRecord, UserProfile, ProductionStage } from '../../core/types';
+import { AssessmentRecord, GradeRevisionRequest, UserProfile, ProductionStage } from '../../core/types';
 import {
   subscribeAssessments, subscribeAssessmentHistory, recordAuditLog,
-  fetchUsersByClass,
+  fetchUsersByClass, subscribeGradeRevisionRequestsForClass,
 } from '../../services/firestoreService';
 import {
   subscribeSheetAssessments, mergeAssessments, saveAssessmentWithBackup,
 } from '../../core/sheetBackup';
 import { exportMultiSheetXLSX, XLSXSheet } from '../../utils/exportXLSX';
+import { GradeRevisionChatModal } from '../common/GradeRevisionChatModal';
 
 interface Anomaly {
   type: string;
@@ -42,7 +43,9 @@ export const ModerationModule: React.FC = () => {
   const [isLoadingStudents, setIsLoadingStudents] = useState(false);
 
   // Filter & Navigasi State
-  const [activeTab, setActiveTab] = useState<'siapa_menilai_siapa' | 'anomali' | 'semua' | 'history'>('siapa_menilai_siapa');
+  const [activeTab, setActiveTab] = useState<'siapa_menilai_siapa' | 'anomali' | 'pengajuan_siswa' | 'history'>('siapa_menilai_siapa');
+  const [revisionRequests, setRevisionRequests] = useState<GradeRevisionRequest[]>([]);
+  const [activeRevisionRequestId, setActiveRevisionRequestId] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<'card' | 'matrix' | 'focus'>('card');
   const [searchQuery, setSearchQuery] = useState('');
   const [stageFilter, setStageFilter] = useState<string>('SEMUA');
@@ -76,7 +79,8 @@ export const ModerationModule: React.FC = () => {
     const unsub1 = subscribeAssessments(activeClass.id, setAssessmentsFs);
     const unsubSheet = subscribeSheetAssessments(activeClass.id, rows => setSheetRows(rows as any), () => {});
     const unsub2 = subscribeAssessmentHistory(activeClass.id, setHistory);
-    return () => { unsub1(); unsubSheet(); unsub2(); };
+    const unsubRev = subscribeGradeRevisionRequestsForClass(activeClass.id, setRevisionRequests);
+    return () => { unsub1(); unsubSheet(); unsub2(); unsubRev(); };
   }, [activeClass?.id]);
 
   // Deteksi Anomali Penilaian
@@ -469,6 +473,16 @@ export const ModerationModule: React.FC = () => {
               <AlertTriangle className="w-3.5 h-3.5" /> Anomali ({totalAnomaly})
             </button>
             <button
+              onClick={() => setActiveTab('pengajuan_siswa')}
+              className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 ${
+                activeTab === 'pengajuan_siswa'
+                  ? 'bg-purple-600 text-white shadow-sm'
+                  : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:border-purple-400'
+              }`}
+            >
+              <MessageSquare className="w-3.5 h-3.5" /> Pengajuan Siswa ({revisionRequests.filter(r => r.status === 'PENDING').length})
+            </button>
+            <button
               onClick={() => setActiveTab('history')}
               className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 ${
                 activeTab === 'history'
@@ -524,7 +538,7 @@ export const ModerationModule: React.FC = () => {
         </div>
 
         {/* BAR FILTER LENGKAP */}
-        {activeTab !== 'history' && (
+        {activeTab !== 'history' && activeTab !== 'pengajuan_siswa' && (
           <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xs grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             {/* Search */}
             <div>
@@ -593,7 +607,7 @@ export const ModerationModule: React.FC = () => {
       {/* ============================================================ */}
       {/* TAMPILAN 1: KARTU RELASI PENILAI ➔ SISWA (DEFAULT)           */}
       {/* ============================================================ */}
-      {activeTab !== 'history' && viewMode === 'card' && (
+      {activeTab !== 'history' && activeTab !== 'pengajuan_siswa' && viewMode === 'card' && (
         <>
           {filteredAssessments.length === 0 ? (
             <div className="p-12 text-center bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-700">
@@ -1029,6 +1043,80 @@ export const ModerationModule: React.FC = () => {
       )}
 
       {/* ============================================================ */}
+      {/* TAMPILAN 5: PENGAJUAN REVISI SISWA + CHAT KONFIRMASI         */}
+      {/* ============================================================ */}
+      {activeTab === 'pengajuan_siswa' && (
+        <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-700 overflow-hidden shadow-sm">
+          <div className="p-4 bg-slate-50 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700">
+            <h3 className="text-xs font-black text-slate-900 dark:text-white uppercase tracking-wider">
+              Daftar Pengajuan Izin Ubah / Revisi Nilai Siswa
+            </h3>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Siswa wajib mengirim chat kepada guru saat mengajukan izin ubah nilai. Buka chat untuk menyetujui atau menolak pengajuan.
+            </p>
+          </div>
+
+          {revisionRequests.length === 0 ? (
+            <div className="p-12 text-center">
+              <MessageSquare className="w-12 h-12 mx-auto text-slate-300 mb-3" />
+              <h3 className="text-sm font-extrabold text-slate-700 dark:text-slate-200">Belum Ada Pengajuan Siswa</h3>
+              <p className="text-xs text-slate-500 mt-1">Pengajuan izin ubah nilai dan pesan chat siswa akan muncul di sini.</p>
+            </div>
+          ) : (
+            <div className="p-4 space-y-3">
+              {revisionRequests.map(req => {
+                const stBadge =
+                  req.status === 'APPROVED'
+                    ? 'bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-500/20 dark:text-emerald-300'
+                    : req.status === 'REJECTED'
+                      ? 'bg-rose-100 text-rose-800 border-rose-300 dark:bg-rose-500/20 dark:text-rose-300'
+                      : req.status === 'COMPLETED'
+                        ? 'bg-blue-100 text-blue-800 border-blue-300 dark:bg-blue-500/20 dark:text-blue-300'
+                        : 'bg-amber-100 text-amber-800 border-amber-300 dark:bg-amber-500/20 dark:text-amber-300';
+                return (
+                  <div
+                    key={req.id}
+                    className="p-4 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  >
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-xs font-black text-slate-900 dark:text-white">{req.studentName}</span>
+                        <span className="text-[10px] text-slate-500">({req.role})</span>
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-indigo-100 dark:bg-indigo-500/20 text-indigo-800 dark:text-indigo-200">
+                          {req.requestType === 'EDIT_GIVEN'
+                            ? `Ubah Nilai ➔ ${req.targetStudentName || 'Rekan'}`
+                            : 'Tinjau Nilai Diterima'}
+                        </span>
+                        <span className="text-[10px] font-bold text-slate-500">Tahap {req.stage}</span>
+                        <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded border ${stBadge}`}>
+                          {req.status}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-700 dark:text-slate-300">
+                        <strong>Alasan:</strong> {req.reason}
+                      </p>
+                      {req.lastMessagePreview && (
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 italic truncate">
+                          Chat ({req.lastMessageBy || req.studentName}): &ldquo;{req.lastMessagePreview}&rdquo;
+                        </p>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveRevisionRequestId(req.id)}
+                      className="px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs flex items-center gap-1.5 shrink-0 shadow-xs"
+                    >
+                      <MessageSquare className="w-3.5 h-3.5" /> Buka Chat &amp; Konfirmasi
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ============================================================ */}
       {/* MODAL REVISI NILAI GURU                                      */}
       {/* ============================================================ */}
       {editingAssessment && (
@@ -1132,6 +1220,13 @@ export const ModerationModule: React.FC = () => {
             </div>
           </div>
         </div>
+      )}
+      {activeRevisionRequestId && (
+        <GradeRevisionChatModal
+          requestId={activeRevisionRequestId}
+          initialRequest={revisionRequests.find(r => r.id === activeRevisionRequestId) || null}
+          onClose={() => setActiveRevisionRequestId(null)}
+        />
       )}
     </div>
   );

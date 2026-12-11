@@ -1,21 +1,23 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
-  Eye, EyeOff, Lock, LogIn, Mail, ShieldCheck, UserPlus, X, AlertCircle, Phone,
+  Eye, EyeOff, Lock, LogIn, Mail, ShieldCheck, UserPlus, X, AlertCircle, Phone, CheckCircle2, WifiOff,
 } from 'lucide-react';
-import { useAuth } from '../../core/authContext';
+import { useAuth, LoginTabType } from '../../core/authContext';
 import { APP_CONFIG } from '../../core/constants';
 import { UserRole } from '../../core/types';
 import { useToast } from '../common/Toast';
 import { ForgotPasswordModal } from './ForgotPasswordModal';
+import { useOnlineStatus } from '../../hooks/usePWA';
 import {
   saveInputDraft,
   loadInputDraft,
   clearInputDraft,
   sanitizeClassCode,
   sanitizePhoneNumber,
+  normalizeClassCode,
 } from '../../core/draftStore';
 
-type LoginTab = 'siswa' | 'guru' | 'admin';
+type LoginTab = LoginTabType;
 
 // ============ DAFTAR ROLE UNTUK REGISTRASI SISWA ============
 const STUDENT_ROLE_GROUPS: { label: string; roles: { value: UserRole; label: string }[] }[] = [
@@ -59,19 +61,24 @@ const STUDENT_ROLE_GROUPS: { label: string; roles: { value: UserRole; label: str
   },
 ];
 
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
 export const LoginModal: React.FC = () => {
-  const { loginWithEmail, registerUser } = useAuth();
+  const { loginWithEmail, registerUser, classes } = useAuth();
   const { showToast } = useToast();
+  const isOnline = useOnlineStatus();
 
   const [activeTab, setActiveTab] = useState<LoginTab>('siswa');
   const [isRegistering, setIsRegistering] = useState(false);
   const [isForgotPasswordOpen, setIsForgotPasswordOpen] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
+  const [showRegPassword, setShowRegPassword] = useState(false);
 
   // Login state
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [rememberMe, setRememberMe] = useState(true);
+  const [loginError, setLoginError] = useState<string | null>(null);
 
   // Register state
   const [regClassCode, setRegClassCode] = useState('');
@@ -81,6 +88,7 @@ export const LoginModal: React.FC = () => {
   const [regPassword, setRegPassword] = useState('');
   const [regConfirmPassword, setRegConfirmPassword] = useState('');
   const [regRole, setRegRole] = useState<UserRole>('Pemeran');
+  const [registerError, setRegisterError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   // Restore draft pendaftaran jika ada
@@ -111,9 +119,16 @@ export const LoginModal: React.FC = () => {
   // Role mismatch
   const [roleMismatch, setRoleMismatch] = useState<{
     loggedInAs: string;
-    expectedTab: LoginTab;
-    actualRole: string;
+    targetTab: LoginTab;
+    targetLabel: string;
   } | null>(null);
+
+  // Pratinjau pencocokan kode kelas secara langsung (dari kelas yang sudah dimuat)
+  const matchedClass = useMemo(() => {
+    const norm = normalizeClassCode(regClassCode);
+    if (!norm || classes.length === 0) return null;
+    return classes.find(c => normalizeClassCode(c.code) === norm) || null;
+  }, [regClassCode, classes]);
 
   const handleTabChange = (tab: LoginTab) => {
     setActiveTab(tab);
@@ -121,6 +136,13 @@ export const LoginModal: React.FC = () => {
     setPassword('');
     setShowPassword(false);
     setRoleMismatch(null);
+    setLoginError(null);
+  };
+
+  const handleSwitchToSuggestedTab = (targetTab: LoginTab) => {
+    setActiveTab(targetTab);
+    setRoleMismatch(null);
+    setLoginError(null);
   };
 
   // ==========================================
@@ -128,52 +150,67 @@ export const LoginModal: React.FC = () => {
   // ==========================================
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!email.trim()) { showToast('Harap masukkan Email.', 'warning'); return; }
-    if (!password) { showToast('Harap masukkan Kata Sandi.', 'warning'); return; }
-
-    setSubmitting(true);
+    setLoginError(null);
     setRoleMismatch(null);
 
-    const res = await loginWithEmail(email, password);
-    setSubmitting(false);
-
-    if (!res.ok) {
-      showToast(res.message || 'Login gagal.', 'error');
+    if (!isOnline) {
+      const msg = 'Perangkat sedang offline. Sambungkan internet untuk login.';
+      setLoginError(msg);
+      showToast(msg, 'warning');
       return;
     }
 
-    const role = res.role || '';
-    const isGuruRole = role === 'Guru Pengampu';
-    const isAdminRole = role === 'Admin' || role === 'Super Admin';
-    const isStudentRole = !isGuruRole && !isAdminRole;
-
-    let mismatch = false;
-    let expectedRole = '';
-
-    if (activeTab === 'guru' && !isGuruRole) {
-      mismatch = true;
-      expectedRole = isAdminRole ? 'Admin' : 'Siswa';
-    } else if (activeTab === 'admin' && !isAdminRole) {
-      mismatch = true;
-      expectedRole = isGuruRole ? 'Guru' : 'Siswa';
-    } else if (activeTab === 'siswa' && !isStudentRole) {
-      mismatch = true;
-      expectedRole = isAdminRole ? 'Admin' : 'Guru';
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail) {
+      const msg = 'Harap masukkan Email.';
+      setLoginError(msg);
+      showToast(msg, 'warning');
+      return;
+    }
+    if (!EMAIL_REGEX.test(cleanEmail)) {
+      const msg = 'Format email tidak valid. Contoh: nama@gmail.com';
+      setLoginError(msg);
+      showToast(msg, 'warning');
+      return;
+    }
+    if (!password) {
+      const msg = 'Harap masukkan Kata Sandi.';
+      setLoginError(msg);
+      showToast(msg, 'warning');
+      return;
     }
 
-    if (mismatch) {
-      setRoleMismatch({
-        loggedInAs: role,
-        expectedTab: activeTab,
-        actualRole: expectedRole,
-      });
-      showToast(`Akun ini adalah ${role}. Silakan gunakan tab ${expectedRole}.`, 'warning');
+    setSubmitting(true);
+    const res = await loginWithEmail(cleanEmail, password, {
+      expectedTab: activeTab,
+      rememberMe,
+    });
+    setSubmitting(false);
+
+    if (!res.ok) {
+      if (res.roleMismatch) {
+        setRoleMismatch(res.roleMismatch);
+        showToast(res.message || `Akun ini terdaftar sebagai ${res.roleMismatch.loggedInAs}.`, 'warning');
+      } else if (res.needsProfileCompletion) {
+        setRegEmail(res.needsProfileCompletion.email);
+        if (res.needsProfileCompletion.displayName && !regName) {
+          setRegName(res.needsProfileCompletion.displayName);
+        }
+        setRegPassword(password);
+        setRegConfirmPassword(password);
+        setRegisterError(null);
+        setIsRegistering(true);
+        showToast('Akun login valid! Lengkapi Kode Kelas & Profil untuk menyelesaikan pendaftaran.', 'info');
+      } else {
+        const msg = res.message || 'Login gagal.';
+        setLoginError(msg);
+        showToast(msg, 'error');
+      }
       return;
     }
 
     // Set flag agar modal konfirmasi muncul di dashboard
     try { sessionStorage.setItem('spppt-just-logged-in', '1'); } catch { /* ignore */ }
-
     showToast('Login berhasil! Selamat datang di SP-PPT.', 'success');
   };
 
@@ -182,29 +219,68 @@ export const LoginModal: React.FC = () => {
   // ==========================================
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
+    setRegisterError(null);
 
-    if (!regClassCode.trim()) { showToast('Harap isi Kode Kelas.', 'warning'); return; }
-    if (!regName.trim() || !regEmail.trim()) { showToast('Nama dan Email wajib diisi.', 'warning'); return; }
+    if (!isOnline) {
+      const msg = 'Perangkat sedang offline. Sambungkan internet untuk mendaftar.';
+      setRegisterError(msg);
+      showToast(msg, 'warning');
+      return;
+    }
+
+    if (!regClassCode.trim()) {
+      const msg = 'Harap isi Kode Kelas.';
+      setRegisterError(msg);
+      showToast(msg, 'warning');
+      return;
+    }
+    if (regName.trim().length < 2) {
+      const msg = 'Nama lengkap minimal 2 karakter.';
+      setRegisterError(msg);
+      showToast(msg, 'warning');
+      return;
+    }
+    const cleanEmail = regEmail.trim().toLowerCase();
+    if (!cleanEmail || !EMAIL_REGEX.test(cleanEmail)) {
+      const msg = 'Format email tidak valid. Contoh: nama@gmail.com';
+      setRegisterError(msg);
+      showToast(msg, 'warning');
+      return;
+    }
 
     const cleanPhone = regPhone.replace(/\D/g, '');
     if (!regPhone.trim()) {
-      showToast('Nomor WhatsApp wajib diisi untuk komunikasi koordinasi produksi.', 'warning');
+      const msg = 'Nomor WhatsApp wajib diisi untuk komunikasi koordinasi produksi.';
+      setRegisterError(msg);
+      showToast(msg, 'warning');
       return;
     }
     if (cleanPhone.length < 9 || cleanPhone.length > 15) {
-      showToast('Nomor WhatsApp tidak valid (9-15 digit). Contoh: 08123456789', 'warning');
+      const msg = 'Nomor WhatsApp tidak valid (9-15 digit). Contoh: 08123456789';
+      setRegisterError(msg);
+      showToast(msg, 'warning');
       return;
     }
 
-    if (regPassword.length < 6) { showToast('Password minimal 6 karakter.', 'warning'); return; }
-    if (regPassword !== regConfirmPassword) { showToast('Konfirmasi password tidak cocok!', 'error'); return; }
+    if (regPassword.length < 6) {
+      const msg = 'Kata sandi minimal 6 karakter.';
+      setRegisterError(msg);
+      showToast(msg, 'warning');
+      return;
+    }
+    if (regPassword !== regConfirmPassword) {
+      const msg = 'Konfirmasi kata sandi tidak cocok!';
+      setRegisterError(msg);
+      showToast(msg, 'error');
+      return;
+    }
 
     setSubmitting(true);
     const result = await registerUser({
       classCode: regClassCode,
-      displayName: regName,
-      email: regEmail,
-      phone: regPhone,
+      displayName: regName.trim(),
+      email: cleanEmail,
+      phone: cleanPhone,
       pass: regPassword,
       role: regRole,
       isTeacherRegistration: false,
@@ -215,7 +291,7 @@ export const LoginModal: React.FC = () => {
       showToast(result.message, 'success');
       clearInputDraft('register-student');
       setIsRegistering(false);
-      // Clear form
+      setRegisterError(null);
       setRegClassCode('');
       setRegName('');
       setRegEmail('');
@@ -224,6 +300,7 @@ export const LoginModal: React.FC = () => {
       setRegConfirmPassword('');
       setRegRole('Pemeran');
     } else {
+      setRegisterError(result.message);
       showToast(result.message, 'error');
     }
   };
@@ -232,12 +309,6 @@ export const LoginModal: React.FC = () => {
     siswa: { label: 'Siswa', title: 'Email Siswa', activeClass: 'bg-white text-slate-900 shadow-sm' },
     guru: { label: 'Guru', title: 'Email Guru', activeClass: 'bg-white text-amber-800 shadow-sm' },
     admin: { label: 'Admin', title: 'Email Administrator', activeClass: 'bg-white text-blue-800 shadow-sm' },
-  };
-
-  const mismatchLabel: Record<LoginTab, string> = {
-    guru: 'Guru',
-    admin: 'Admin',
-    siswa: 'Siswa',
   };
 
   return (
@@ -250,7 +321,7 @@ export const LoginModal: React.FC = () => {
           backgroundPosition: 'center',
         }}
       >
-        <div className="w-full max-w-lg bg-white/92 dark:bg-slate-900/92 rounded-3xl shadow-2xl border border-amber-200/60 dark:border-amber-500/30 overflow-hidden my-auto backdrop-blur-xl">
+        <div className="w-full max-w-lg bg-white/95 dark:bg-slate-900/95 rounded-3xl shadow-2xl border border-amber-200/60 dark:border-amber-500/30 overflow-hidden my-auto backdrop-blur-xl">
           {/* HEADER */}
           <div className="p-6 bg-gradient-to-b from-amber-500/15 via-amber-500/5 to-transparent border-b border-slate-200/70 dark:border-slate-700/70 text-center">
             <div className="flex items-center justify-center gap-3 mb-3">
@@ -267,6 +338,13 @@ export const LoginModal: React.FC = () => {
               SMP Negeri 10 Samarinda • T.A. 2025/2026
             </p>
           </div>
+
+          {!isOnline && (
+            <div className="mx-6 mt-4 p-3 rounded-2xl bg-amber-50 border border-amber-300 flex items-center gap-2.5 text-xs text-amber-900">
+              <WifiOff className="w-4 h-4 text-amber-600 shrink-0" />
+              <span>Koneksi internet terputus. Sambungkan jaringan untuk login atau mendaftar akun baru.</span>
+            </div>
+          )}
 
           {/* TAB SWITCHER */}
           {!isRegistering && (
@@ -298,19 +376,29 @@ export const LoginModal: React.FC = () => {
                       <p className="font-extrabold">Role tidak cocok dengan tab login</p>
                       <p className="mt-1 leading-relaxed">
                         Akun <strong>{email}</strong> terdaftar sebagai <strong>{roleMismatch.loggedInAs}</strong>.
-                        Silakan gunakan tab <strong>{mismatchLabel[roleMismatch.expectedTab]}</strong> untuk masuk.
+                        Silakan gunakan tab <strong>{roleMismatch.targetLabel}</strong> untuk masuk.
                       </p>
                       <button
                         type="button"
-                        onClick={() => handleTabChange(roleMismatch.expectedTab)}
+                        onClick={() => handleSwitchToSuggestedTab(roleMismatch.targetTab)}
                         className="mt-2 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold text-[11px]"
                       >
-                        Ganti ke Tab {mismatchLabel[roleMismatch.expectedTab]}
+                        Ganti ke Tab {roleMismatch.targetLabel}
                       </button>
                     </div>
                     <button type="button" onClick={() => setRoleMismatch(null)}
                       className="p-1 text-rose-400 hover:text-rose-600">
                       <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                )}
+
+                {loginError && (
+                  <div className="p-3 rounded-2xl bg-rose-50 border border-rose-200 flex items-start gap-2.5">
+                    <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                    <p className="flex-1 text-xs text-rose-900 font-semibold leading-relaxed">{loginError}</p>
+                    <button type="button" onClick={() => setLoginError(null)} className="text-rose-400 hover:text-rose-600">
+                      <X className="w-3.5 h-3.5" />
                     </button>
                   </div>
                 )}
@@ -321,8 +409,8 @@ export const LoginModal: React.FC = () => {
                   </label>
                   <div className="relative">
                     <Mail className="w-4 h-4 absolute left-3.5 top-3.5 text-slate-400" />
-                    <input type="email" required name="spppt_email_field" autoComplete="off"
-                      value={email} onChange={(e) => { setEmail(e.target.value); setRoleMismatch(null); }}
+                    <input type="email" required name="spppt_email_field" autoComplete="email"
+                      value={email} onChange={(e) => { setEmail(e.target.value); setRoleMismatch(null); setLoginError(null); }}
                       placeholder="Ketik email Anda"
                       className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500" />
                   </div>
@@ -340,11 +428,12 @@ export const LoginModal: React.FC = () => {
                   <div className="relative">
                     <Lock className="w-4 h-4 absolute left-3.5 top-3.5 text-slate-400" />
                     <input type={showPassword ? 'text' : 'password'} required name="spppt_password_field"
-                      autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)}
+                      autoComplete="current-password" value={password} onChange={(e) => { setPassword(e.target.value); setLoginError(null); }}
                       placeholder="Ketik kata sandi Anda"
                       className="w-full pl-10 pr-10 py-2.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500" />
                     <button type="button" onClick={() => setShowPassword(!showPassword)}
-                      className="absolute right-3.5 top-3 text-slate-400 hover:text-slate-600">
+                      className="absolute right-3.5 top-3 text-slate-400 hover:text-slate-600"
+                      title={showPassword ? 'Sembunyikan sandi' : 'Lihat sandi'}>
                       {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                     </button>
                   </div>
@@ -353,7 +442,7 @@ export const LoginModal: React.FC = () => {
                 <label className="flex items-center gap-2 cursor-pointer text-xs text-slate-600">
                   <input type="checkbox" checked={rememberMe} onChange={(e) => setRememberMe(e.target.checked)}
                     className="rounded border-slate-300 text-amber-500 focus:ring-amber-400" />
-                  <span>Ingat saya</span>
+                  <span>Ingat saya di perangkat ini</span>
                 </label>
 
                 <button type="submit" disabled={submitting}
@@ -375,7 +464,7 @@ export const LoginModal: React.FC = () => {
                     <p className="text-xs text-slate-500">
                       Belum memiliki akun?{' '}
                       <button type="button"
-                        onClick={() => setIsRegistering(true)}
+                        onClick={() => { setIsRegistering(true); setLoginError(null); setRoleMismatch(null); }}
                         className="font-bold text-amber-600 hover:text-amber-700">
                         Daftar Siswa
                       </button>
@@ -410,22 +499,40 @@ export const LoginModal: React.FC = () => {
                         ✓ Draft tersimpan
                       </span>
                     )}
-                    <button type="button" onClick={() => setIsRegistering(false)}
+                    <button type="button" onClick={() => { setIsRegistering(false); setRegisterError(null); }}
                       className="text-xs font-semibold text-slate-500 hover:text-slate-800">
                       Kembali ke Login
                     </button>
                   </div>
                 </div>
 
+                {registerError && (
+                  <div className="p-3 rounded-2xl bg-rose-50 border border-rose-200 flex items-start gap-2.5">
+                    <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                    <p className="flex-1 text-xs text-rose-900 font-semibold leading-relaxed">{registerError}</p>
+                    <button type="button" onClick={() => setRegisterError(null)} className="text-rose-400 hover:text-rose-600">
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+
                 <div>
                   <label className="block text-[11px] font-bold text-slate-700 mb-0.5">
                     Kode Kelas Resmi <span className="text-rose-500">*</span>
                   </label>
                   <input type="text" required autoComplete="off" value={regClassCode}
-                    onChange={(e) => setRegClassCode(sanitizeClassCode(e.target.value))}
+                    onChange={(e) => { setRegClassCode(sanitizeClassCode(e.target.value)); setRegisterError(null); }}
                     placeholder="Contoh: IX-PATWQ3P7 atau IXA-4927"
-                    className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-800 uppercase" />
-                  <p className="text-[10px] text-slate-400 mt-0.5">Dapatkan kode dari guru seni teater Anda.</p>
+                    className={`w-full px-3.5 py-2 rounded-xl border text-xs font-semibold text-slate-800 uppercase ${
+                      matchedClass ? 'border-emerald-400 bg-emerald-50/40' : 'border-slate-200'
+                    }`} />
+                  {matchedClass ? (
+                    <p className="text-[10px] text-emerald-700 font-bold mt-0.5 flex items-center gap-1">
+                      <CheckCircle2 className="w-3 h-3" /> Kelas ditemukan: {matchedClass.name}
+                    </p>
+                  ) : (
+                    <p className="text-[10px] text-slate-400 mt-0.5">Dapatkan kode kelas resmi dari guru seni teater Anda.</p>
+                  )}
                 </div>
 
                 <div>
@@ -433,18 +540,18 @@ export const LoginModal: React.FC = () => {
                     Nama Lengkap <span className="text-rose-500">*</span>
                   </label>
                   <input type="text" required autoComplete="off" value={regName}
-                    onChange={(e) => setRegName(e.target.value)}
+                    onChange={(e) => { setRegName(e.target.value); setRegisterError(null); }}
                     placeholder="Ketik nama lengkap Anda"
                     className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-800" />
                 </div>
 
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <div>
                     <label className="block text-[11px] font-bold text-slate-700 mb-0.5">
                       Email <span className="text-rose-500">*</span>
                     </label>
                     <input type="email" required autoComplete="off" value={regEmail}
-                      onChange={(e) => setRegEmail(e.target.value.trim().toLowerCase())}
+                      onChange={(e) => { setRegEmail(e.target.value.replace(/\s+/g, '').toLowerCase()); setRegisterError(null); }}
                       placeholder="Ketik email Anda"
                       className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-800" />
                   </div>
@@ -455,30 +562,50 @@ export const LoginModal: React.FC = () => {
                     <div className="relative">
                       <Phone className="w-3.5 h-3.5 absolute left-3 top-2.5 text-slate-400" />
                       <input type="tel" required autoComplete="off" value={regPhone}
-                        onChange={(e) => setRegPhone(sanitizePhoneNumber(e.target.value))}
+                        onChange={(e) => { setRegPhone(sanitizePhoneNumber(e.target.value)); setRegisterError(null); }}
                         placeholder="0812xxxxxxx"
                         className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-800" />
                     </div>
-                    <p className="text-[10px] text-slate-400 mt-0.5">Wajib untuk koordinasi produksi.</p>
+                    <p className="text-[10px] text-slate-400 mt-0.5">Wajib 9–15 digit untuk koordinasi.</p>
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <div>
                     <label className="block text-[11px] font-bold text-slate-700 mb-0.5">
                       Kata Sandi <span className="text-rose-500">*</span>
                     </label>
-                    <input type="password" required autoComplete="new-password" value={regPassword}
-                      onChange={(e) => setRegPassword(e.target.value)} placeholder="Min 6 karakter"
-                      className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-800" />
+                    <div className="relative">
+                      <input type={showRegPassword ? 'text' : 'password'} required autoComplete="new-password" value={regPassword}
+                        onChange={(e) => { setRegPassword(e.target.value); setRegisterError(null); }} placeholder="Min 6 karakter"
+                        className="w-full pl-3.5 pr-9 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-800" />
+                      <button type="button" onClick={() => setShowRegPassword(!showRegPassword)}
+                        className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-600"
+                        title={showRegPassword ? 'Sembunyikan sandi' : 'Lihat sandi'}>
+                        {showRegPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      </button>
+                    </div>
+                    {regPassword.length > 0 && regPassword.length < 6 && (
+                      <p className="text-[10px] text-rose-600 mt-0.5">Minimal 6 karakter.</p>
+                    )}
                   </div>
                   <div>
                     <label className="block text-[11px] font-bold text-slate-700 mb-0.5">
                       Ulangi Sandi <span className="text-rose-500">*</span>
                     </label>
-                    <input type="password" required autoComplete="new-password" value={regConfirmPassword}
-                      onChange={(e) => setRegConfirmPassword(e.target.value)} placeholder="Ketik ulang sandi"
-                      className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-800" />
+                    <div className="relative">
+                      <input type={showRegPassword ? 'text' : 'password'} required autoComplete="new-password" value={regConfirmPassword}
+                        onChange={(e) => { setRegConfirmPassword(e.target.value); setRegisterError(null); }} placeholder="Ketik ulang sandi"
+                        className="w-full pl-3.5 pr-9 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-800" />
+                      <button type="button" onClick={() => setShowRegPassword(!showRegPassword)}
+                        className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-600"
+                        title={showRegPassword ? 'Sembunyikan sandi' : 'Lihat sandi'}>
+                        {showRegPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      </button>
+                    </div>
+                    {regConfirmPassword.length > 0 && regPassword !== regConfirmPassword && (
+                      <p className="text-[10px] text-rose-600 mt-0.5">Konfirmasi sandi belum cocok.</p>
+                    )}
                   </div>
                 </div>
 

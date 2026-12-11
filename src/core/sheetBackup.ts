@@ -528,6 +528,9 @@ export function normalizeAssessmentRow(r: Row): Row | null {
     pickField(r, cmap, ['updatedAt', 'updated_at', 'createdAt', 'created_at', 'timestamp', 'tanggal'])
   );
   const rawIsFinal = pickField(r, cmap, ['isFinal', 'is_final', 'final']);
+  const rawRevision = pickField(r, cmap, ['teacherRevision', 'teacher_revision', 'revisiGuru']);
+  const parsedRevision = rawRevision ? parseJsonObject(rawRevision) : {};
+  const hasRevision = Boolean(parsedRevision && (parsedRevision.revisedAt || parsedRevision.newScore !== undefined));
 
   return {
     ...r,
@@ -545,6 +548,7 @@ export function normalizeAssessmentRow(r: Row): Row | null {
     stage,
     scores,
     ...(Object.keys(autoScores).length > 0 ? { autoScores } : {}),
+    ...(hasRevision ? { teacherRevision: parsedRevision } : {}),
     totalScore,
     version: toNumber(pickField(r, cmap, ['version', 'versi']), 1),
     isFinal: rawIsFinal === undefined ? true : (rawIsFinal === true || String(rawIsFinal).toLowerCase() === 'true'),
@@ -630,6 +634,8 @@ registerOutboxProcessor(async (item) => {
     await sendSheetAction('backupExtra', item.payload);
   } else if (item.type === 'sheet_batch_backup') {
     await sendSheetAction('backupBatch', item.payload);
+  } else if (item.type === 'sheet_kas_archive') {
+    await sendSheetAction('backupKasArchive', item.payload);
   }
 });
 
@@ -713,7 +719,7 @@ export const EXTRA_SYNC_MODULES: ExtraSyncModuleOption[] = [
   { id: 'attendance', label: 'Presensi & Kehadiran', collections: ['attendanceSessions', 'attendanceRecords'], description: 'Sesi absensi & catatan hadir/izin/sakit/alpa' },
   { id: 'deadlines', label: 'Tugas, Deadline & Progres', collections: ['deadlines', 'deadlineSubmissions', 'tasks'], description: 'Daftar tugas dan pengumpulan siswa' },
   { id: 'schedules', label: 'Jadwal & Timeline', collections: ['schedules', 'timelineWeeks', 'divisionSchedules'], description: 'Agenda latihan, gladi, rapat, dan timeline' },
-  { id: 'finance', label: 'Kas & RAB Produksi', collections: ['kasSettings', 'kasPeriods', 'kasPayments', 'cashEntries', 'rabItems', 'rabDocuments'], description: 'Catatan kas kelas & rencana anggaran' },
+  { id: 'finance', label: 'Kas & RAB Produksi', collections: ['kasSettings', 'kasPeriods', 'kasPayments', 'cashEntries', 'kasArchives', 'rabItems', 'rabDocuments'], description: 'Catatan kas kelas, arsip kas & rencana anggaran' },
   { id: 'production', label: 'Notulensi, Info & Studio', collections: ['notulensi', 'information', 'broadcasts', 'properties', 'musicCues', 'faceCharts', 'costumes'], description: 'Arsip rapat, pengumuman, dan data divisi' },
 ];
 
@@ -924,6 +930,72 @@ export async function fetchExtraDatasetFromSheet(
     return cached.data;
   } catch {
     return cached.data;
+  }
+}
+
+export async function syncKasArchiveToSheet(archive: Record<string, any>): Promise<{ status: 'synced' | 'queued'; error?: string }> {
+  const payload = { archive };
+  const label = `Arsip Kas: ${archive.title || archive.id}`;
+  const dedupeKey = `kas_archive_${archive.classId}_${archive.id}`;
+
+  if (!getSheetBackupUrl() || !isBrowserOnline()) {
+    enqueueOfflineWrite({
+      type: 'sheet_kas_archive',
+      label,
+      payload,
+      dedupeKey,
+    });
+    return { status: 'queued' };
+  }
+
+  try {
+    await sendSheetAction('backupKasArchive', payload);
+    return { status: 'synced' };
+  } catch (err: any) {
+    if (isQueueableOfflineOrNetworkError(err)) {
+      enqueueOfflineWrite({
+        type: 'sheet_kas_archive',
+        label,
+        payload,
+        dedupeKey,
+      });
+      return { status: 'queued', error: err?.message };
+    }
+    throw err;
+  }
+}
+
+export async function fetchKasArchivesFromSheet(classId: string): Promise<any[]> {
+  const sheetUrl = getSheetBackupUrl();
+  const cacheKey = `sheet-kas-archives:${classId}`;
+  const cached = getCached<any[]>(cacheKey, SHEET_CACHE_TTL_MS, true);
+
+  if (!sheetUrl) {
+    throw new Error('URL Apps Script belum diisi.');
+  }
+  if (!isBrowserOnline()) {
+    if (cached.data) return cached.data;
+    throw new Error('Perangkat sedang offline.');
+  }
+
+  try {
+    const idToken = await getIdToken();
+    const separator = sheetUrl.includes('?') ? '&' : '?';
+    const url = `${sheetUrl}${separator}action=getKasArchives&classId=${encodeURIComponent(classId)}&idToken=${encodeURIComponent(idToken)}`;
+    const { json } = await requestAppsScript(url, { method: 'GET' });
+    if (json && (json.ok || json.status === 'ok')) {
+      const list = Array.isArray(json.archives)
+        ? json.archives.map((a: any) => ({ ...a, source: 'sheet' }))
+        : [];
+      setCached(cacheKey, list);
+      return list;
+    }
+    throw new Error(json?.error || 'Apps Script belum mendukung action getKasArchives. Pastikan Code.gs sudah diperbarui.');
+  } catch (err) {
+    if (cached.data && isQueueableOfflineOrNetworkError(err)) {
+      return cached.data;
+    }
+    throw err;
   }
 }
 
@@ -1261,7 +1333,7 @@ export async function lookupClassByCodePublic(code: string): Promise<{ id: strin
   if (!sheetUrl || !code || !code.trim()) return null;
   try {
     const separator = sheetUrl.includes('?') ? '&' : '?';
-    const cleanCode = code.replace(/-+/g, '').trim();
+    const cleanCode = code.replace(/[\s\-_]+/g, '').trim();
     const { json } = await requestAppsScript(
       `${sheetUrl}${separator}action=classByCode&code=${encodeURIComponent(cleanCode)}`,
       { method: 'GET' }

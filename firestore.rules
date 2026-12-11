@@ -115,7 +115,8 @@ service cloud.firestore {
       allow create, delete: if isTeacherOrAdmin();
       allow update: if isSignedIn() && (
         isTeacherOrAdmin() ||
-        (isSameClass(classId) && (isPimprod() || isSekretaris() || isSutradara()))
+        (isSameClass(classId) && (isPimprod() || isSekretaris() || isSutradara())) ||
+        (isSameClass(classId) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['totalStudents']))
       );
     }
 
@@ -225,6 +226,65 @@ service cloud.firestore {
       allow delete: if isTeacherOrAdmin();
     }
 
+    match /assessmentHistory/{historyId} {
+      allow read: if isSignedIn() && isSameClass(resource.data.classId) && isTeacherOrAdmin();
+      allow create: if isSignedIn() &&
+        isSameClass(request.resource.data.classId) && (
+          isTeacherOrAdmin() ||
+          request.resource.data.assessorId == request.auth.uid
+        );
+      allow update, delete: if false;
+    }
+
+    match /gradeRevisionRequests/{requestId} {
+      allow read: if isSignedIn() && isSameClass(resource.data.classId) && (
+        isTeacherOrAdmin() ||
+        resource.data.studentId == request.auth.uid
+      );
+      allow create: if isSignedIn() &&
+        isSameClass(request.resource.data.classId) &&
+        request.resource.data.studentId == request.auth.uid &&
+        request.resource.data.status == 'PENDING' &&
+        request.resource.data.requestType in ['EDIT_GIVEN', 'REVIEW_RECEIVED'] &&
+        request.resource.data.reason is string &&
+        request.resource.data.reason.size() > 0 &&
+        request.resource.data.reason.size() <= 1000;
+      allow update: if isSignedIn() && isSameClass(resource.data.classId) && (
+        isTeacherOrAdmin() ||
+        (
+          resource.data.studentId == request.auth.uid &&
+          request.resource.data.studentId == resource.data.studentId &&
+          request.resource.data.classId == resource.data.classId &&
+          (
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastMessagePreview', 'lastMessageAt', 'lastMessageBy', 'updatedAt']) ||
+            (
+              resource.data.status == 'APPROVED' &&
+              request.resource.data.status == 'COMPLETED' &&
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'completedAt', 'updatedAt'])
+            )
+          )
+        )
+      );
+      allow delete: if isTeacherOrAdmin();
+    }
+
+    match /gradeRevisionRequests/{requestId}/messages/{messageId} {
+      allow read: if isSignedIn() && (
+        isTeacherOrAdmin() ||
+        get(/databases/$(database)/documents/gradeRevisionRequests/$(requestId)).data.studentId == request.auth.uid
+      );
+      allow create: if isSignedIn() &&
+        request.resource.data.senderId == request.auth.uid &&
+        request.resource.data.text is string &&
+        request.resource.data.text.size() > 0 &&
+        request.resource.data.text.size() <= 1000 &&
+        (
+          isTeacherOrAdmin() ||
+          get(/databases/$(database)/documents/gradeRevisionRequests/$(requestId)).data.studentId == request.auth.uid
+        );
+      allow update, delete: if isTeacherOrAdmin();
+    }
+
     // ==========================================
     // 6. ATTENDANCE SESSIONS & RECORDS
     // ==========================================
@@ -308,6 +368,20 @@ service cloud.firestore {
         isTeacherOrAdmin()
       );
       allow create: if isSignedIn();
+    }
+
+    match /notifications/{notificationId}/replies/{replyId} {
+      allow read: if isSignedIn() && (
+        isTeacherOrAdmin() ||
+        resource.data.userId == request.auth.uid ||
+        get(/databases/$(database)/documents/notifications/$(notificationId)).data.userId == request.auth.uid
+      );
+      allow create: if isSignedIn() &&
+        request.resource.data.userId == request.auth.uid &&
+        request.resource.data.text is string &&
+        request.resource.data.text.size() > 0 &&
+        request.resource.data.text.size() <= 500;
+      allow update, delete: if isTeacherOrAdmin() || resource.data.userId == request.auth.uid;
     }
 
     match /broadcasts/{broadcastId} {
@@ -540,6 +614,14 @@ service cloud.firestore {
     }
 
     match /cashEntries/{docId} {
+      allow read: if isSignedIn() && isSameClass(resource.data.classId);
+      allow create, update: if isSignedIn() && isSameClass(request.resource.data.classId) && (
+        isTeacherOrAdmin() || isPimprod() || isBendahara()
+      );
+      allow delete: if isTeacherOrAdmin() || isBendahara();
+    }
+
+    match /kasArchives/{archiveId} {
       allow read: if isSignedIn() && isSameClass(resource.data.classId);
       allow create, update: if isSignedIn() && isSameClass(request.resource.data.classId) && (
         isTeacherOrAdmin() || isPimprod() || isBendahara()

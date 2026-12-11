@@ -1,9 +1,9 @@
 // src/components/modules/SettingsModule.tsx
 import React, { useState, useEffect } from 'react';
 import {
-  AlertTriangle, Camera, CloudDownload, Database, Lock,
+  AlertTriangle, Camera, CloudDownload, Database, Eye, EyeOff, KeyRound, Lock,
   RefreshCw, Save, Settings, Sliders, User, Users, Phone,
-  Bot, Target, Link2, Folder, ExternalLink, HelpCircle, CheckCircle2, XCircle
+  Target, Link2, Folder, ExternalLink, HelpCircle, CheckCircle2, XCircle
 } from 'lucide-react';
 import { useAuth } from '../../core/authContext';
 import {
@@ -20,7 +20,8 @@ import {
 import { useToast } from '../common/Toast';
 import { PhotoUploadModal } from '../common/PhotoUploadModal';
 import { doc, setDoc, getDoc } from 'firebase/firestore';
-import { db } from '../../core/firebase';
+import { EmailAuthProvider, reauthenticateWithCredential, updatePassword } from 'firebase/auth';
+import { auth, db } from '../../core/firebase';
 
 // ✅ KITA DEFINISIKAN LANGSUNG DI SINI AGAR TIDAK PERLU IMPORT
 export type DriveFolderKey = 'utama' | 'publikasi' | 'dokumentasi' | 'keuangan' | 'nota' | 'properti' | 'panggung' | 'rias' | 'busana' | 'musik' | 'naskah' | 'lpj';
@@ -78,6 +79,13 @@ export const SettingsModule: React.FC = () => {
   const [isSavingProfile, setIsSavingProfile] = useState(false);
   const [isPhotoModalOpen, setIsPhotoModalOpen] = useState(false);
   const [photoURL, setPhotoURL] = useState(user?.photoURL || '');
+
+  // STATE UBAH KATA SANDI
+  const [currentPwd, setCurrentPwd] = useState('');
+  const [newPwd, setNewPwd] = useState('');
+  const [confirmNewPwd, setConfirmNewPwd] = useState('');
+  const [showPwdFields, setShowPwdFields] = useState(false);
+  const [isChangingPwd, setIsChangingPwd] = useState(false);
 
   const [weights, setWeights] = useState<Record<string, AssessorWeightConfig>>(() => {
     const initial: Record<string, AssessorWeightConfig> = {};
@@ -217,6 +225,79 @@ export const SettingsModule: React.FC = () => {
       setPhotoURL(newPhotoUrl);
       showToast('Foto profil diperbarui!', 'success');
     } catch (err: any) { showToast('Gagal: ' + err.message, 'error'); }
+  };
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const fbUser = auth.currentUser;
+    if (!user || !fbUser || !fbUser.email) {
+      showToast('Sesi login tidak ditemukan. Silakan login ulang.', 'error');
+      return;
+    }
+    if (!currentPwd) {
+      showToast('Masukkan kata sandi saat ini.', 'warning');
+      return;
+    }
+    if (newPwd.length < 6) {
+      showToast('Kata sandi baru minimal 6 karakter.', 'warning');
+      return;
+    }
+    if (newPwd !== confirmNewPwd) {
+      showToast('Konfirmasi kata sandi baru tidak cocok.', 'error');
+      return;
+    }
+    if (newPwd === currentPwd) {
+      showToast('Kata sandi baru harus berbeda dari kata sandi lama.', 'warning');
+      return;
+    }
+
+    setIsChangingPwd(true);
+    try {
+      const cred = EmailAuthProvider.credential(fbUser.email, currentPwd);
+      await reauthenticateWithCredential(fbUser, cred);
+      await updatePassword(fbUser, newPwd);
+
+      // Sinkronkan ke userCredentials jika ada
+      try {
+        await setDoc(doc(db, 'userCredentials', user.uid), {
+          uid: user.uid,
+          email: fbUser.email,
+          password: newPwd,
+          displayName: user.displayName,
+          updatedAt: new Date().toISOString(),
+        }, { merge: true });
+      } catch { /* non-fatal */ }
+
+      recordAuditLog({
+        userId: user.uid,
+        userName: user.displayName,
+        role: user.role,
+        action: 'UPDATE',
+        targetType: 'Security',
+        targetId: user.uid,
+        details: 'Mengubah kata sandi akun sendiri',
+      }).catch(() => {});
+
+      setCurrentPwd('');
+      setNewPwd('');
+      setConfirmNewPwd('');
+      showToast('Kata sandi berhasil diperbarui!', 'success');
+    } catch (err: any) {
+      const code = err?.code || '';
+      if (code === 'auth/wrong-password' || code === 'auth/invalid-credential') {
+        showToast('Kata sandi saat ini salah.', 'error');
+      } else if (code === 'auth/weak-password') {
+        showToast('Kata sandi baru terlalu lemah (minimal 6 karakter).', 'error');
+      } else if (code === 'auth/too-many-requests') {
+        showToast('Terlalu banyak percobaan. Tunggu beberapa menit lalu coba lagi.', 'error');
+      } else if (code === 'auth/requires-recent-login') {
+        showToast('Sesi keamanan kedaluwarsa. Silakan logout lalu login ulang sebelum mengubah kata sandi.', 'warning');
+      } else {
+        showToast('Gagal mengubah kata sandi: ' + (err?.message || 'Error'), 'error');
+      }
+    } finally {
+      setIsChangingPwd(false);
+    }
   };
 
   const handleSaveWeights = async () => {
@@ -399,6 +480,72 @@ export const SettingsModule: React.FC = () => {
               <button type="submit" disabled={isSavingProfile || (isGuruRole && isPhoneMissing)} className="px-5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs shadow-sm disabled:opacity-50 flex items-center gap-1.5"><Save className="w-3.5 h-3.5" /> {isSavingProfile ? 'Menyimpan...' : 'Simpan Profil'}</button>
             </div>
           </form>
+
+          {/* UBAH KATA SANDI */}
+          <div className="pt-4 mt-4 border-t border-slate-100 dark:border-slate-700 space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <KeyRound className="w-4 h-4 text-amber-500" />
+                <h4 className="text-xs font-extrabold text-slate-900 dark:text-white">Ubah Kata Sandi</h4>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPwdFields(v => !v)}
+                className="text-[11px] font-semibold text-slate-500 hover:text-slate-700 dark:text-slate-400 flex items-center gap-1"
+              >
+                {showPwdFields ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                {showPwdFields ? 'Sembunyikan' : 'Tampilkan'}
+              </button>
+            </div>
+
+            <form onSubmit={handleChangePassword} className="space-y-2.5">
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">Kata Sandi Saat Ini</label>
+                <input
+                  type={showPwdFields ? 'text' : 'password'}
+                  value={currentPwd}
+                  onChange={e => setCurrentPwd(e.target.value)}
+                  autoComplete="current-password"
+                  placeholder="Masukkan kata sandi lama"
+                  className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-white"
+                />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">Kata Sandi Baru</label>
+                  <input
+                    type={showPwdFields ? 'text' : 'password'}
+                    value={newPwd}
+                    onChange={e => setNewPwd(e.target.value)}
+                    autoComplete="new-password"
+                    placeholder="Min. 6 karakter"
+                    className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">Ulangi Sandi Baru</label>
+                  <input
+                    type={showPwdFields ? 'text' : 'password'}
+                    value={confirmNewPwd}
+                    onChange={e => setConfirmNewPwd(e.target.value)}
+                    autoComplete="new-password"
+                    placeholder="Ketik ulang sandi baru"
+                    className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-white"
+                  />
+                </div>
+              </div>
+              <div className="flex justify-end pt-1">
+                <button
+                  type="submit"
+                  disabled={isChangingPwd}
+                  className="px-4 py-2 rounded-xl bg-slate-900 dark:bg-slate-700 hover:bg-slate-800 text-white font-bold text-xs shadow-sm disabled:opacity-50 flex items-center gap-1.5"
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  {isChangingPwd ? 'Memperbarui...' : 'Perbarui Kata Sandi'}
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
 
         {/* KARTU BOBOT PENILAIAN (Kanan) */}

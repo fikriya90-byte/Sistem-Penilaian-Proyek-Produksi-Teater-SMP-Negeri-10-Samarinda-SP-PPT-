@@ -275,7 +275,13 @@ const MainLayout: React.FC = () => {
   }
 
   if (view === 'welcome') {
-    return <WelcomeLayout onEnterClass={handleEnterClass} onNavigate={handleNavigate} currentModule={currentModule} />;
+    return (
+      <>
+        <QueueIndicator />
+        <WelcomeLayout onEnterClass={handleEnterClass} onNavigate={handleNavigate} currentModule={currentModule} />
+        {showLoginConfirm && user && <LoginConfirmModal user={user} onYes={handleLoginConfirmYes} onNo={handleLoginConfirmNo} />}
+      </>
+    );
   }
 
   const renderCurrentModule = () => {

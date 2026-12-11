@@ -41,7 +41,10 @@ const TITLE_KEYWORDS: Array<{ keywords: string[]; module: string }> = [
 export function resolveNotificationLink(n: SystemNotification): string {
   // 1. Cek n.link eksplisit
   if (n.link && n.link.trim()) {
-    return n.link.trim();
+    const clean = n.link.trim();
+    if (clean === 'penilaian') return 'nilai';
+    if (clean === 'kelola-kelas') return 'kelola-siswa';
+    return clean;
   }
 
   // 2. Cek keyword di title

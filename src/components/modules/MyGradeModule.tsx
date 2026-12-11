@@ -15,9 +15,13 @@ import {
   PEMERAN_CRITERIA, GENERAL_CRITERIA, SCORE_SCALE, STAGES,
   normalizeUserRole, isPemeranRole, canRoleAssessTarget,
 } from '../../core/constants';
-import { AssessmentRecord, ProductionStage } from '../../core/types';
-import { subscribeAssessments, notifyTeachers } from '../../services/firestoreService';
-import { collection, query, where, onSnapshot, doc, setDoc } from 'firebase/firestore';
+import { AssessmentRecord, GradeRevisionRequest, ProductionStage } from '../../core/types';
+import {
+  subscribeAssessments,
+  createGradeRevisionRequestWithChat,
+  subscribeMyGradeRevisionRequests,
+} from '../../services/firestoreService';
+import { collection, query, where, onSnapshot, doc } from 'firebase/firestore';
 import { db } from '../../core/firebase';
 import { exportMultiSheetXLSX } from '../../utils/exportXLSX';
 import { subscribeSheetAssessments, mergeAssessments, fetchSheetConfig } from '../../core/sheetBackup';
@@ -26,6 +30,7 @@ import {
   isGroupPerformanceAssessment,
 } from '../../core/gradingEngine';
 import { AccumulationBreakdownCard } from '../common/AccumulationBreakdownCard';
+import { GradeRevisionChatModal, checkRevisionBadWords } from '../common/GradeRevisionChatModal';
 
 // ✅ FIX: Definisikan tipe dengan aman
 type AssessorCategory = 'GURU' | 'ATASAN' | 'REKAN' | 'BAWAHAN';
@@ -126,43 +131,97 @@ export const MyGradeModule: React.FC = () => {
   }, []);
 
   const [isRevisionModalOpen, setIsRevisionModalOpen] = useState(false);
+  const [revisionType, setRevisionType] = useState<'EDIT_GIVEN' | 'REVIEW_RECEIVED'>('EDIT_GIVEN');
+  const [selectedGivenAssessmentId, setSelectedGivenAssessmentId] = useState('');
   const [revisionStage, setRevisionStage] = useState<ProductionStage>('PELAKSANAAN');
   const [revisionReason, setRevisionReason] = useState('');
+  const [revisionChatMessage, setRevisionChatMessage] = useState('');
   const [submittingRevision, setSubmittingRevision] = useState(false);
+  const [myRevisionRequests, setMyRevisionRequests] = useState<GradeRevisionRequest[]>([]);
+  const [activeRevisionRequestId, setActiveRevisionRequestId] = useState<string | null>(null);
+
+  const myGivenAssessments = React.useMemo(
+    () =>
+      assessments
+        .filter(a => a.assessorId === user?.uid && !isGroupPerformanceAssessment(a))
+        .sort((a, b) => new Date(b.updatedAt || b.createdAt || 0).getTime() - new Date(a.updatedAt || a.createdAt || 0).getTime()),
+    [assessments, user?.uid]
+  );
+
+  useEffect(() => {
+    if (!user?.uid) return;
+    const unsub = subscribeMyGradeRevisionRequests(user.uid, setMyRevisionRequests);
+    return () => unsub();
+  }, [user?.uid]);
+
+  const openRevisionModal = () => {
+    if (myGivenAssessments.length > 0) {
+      setRevisionType('EDIT_GIVEN');
+      setSelectedGivenAssessmentId(myGivenAssessments[0].id);
+      setRevisionStage(myGivenAssessments[0].stage);
+    } else {
+      setRevisionType('REVIEW_RECEIVED');
+      setSelectedGivenAssessmentId('');
+    }
+    setRevisionReason('');
+    setRevisionChatMessage('');
+    setIsRevisionModalOpen(true);
+  };
 
   const handleRequestRevision = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user || !activeClass) return;
-    if (!revisionReason.trim()) {
+
+    const cleanReason = revisionReason.trim();
+    const cleanChat = revisionChatMessage.trim();
+    if (!cleanReason) {
       showToast('Harap tuliskan alasan pengajuan revisi nilai.', 'warning');
       return;
     }
+    if (!cleanChat) {
+      showToast('Anda wajib menuliskan pesan chat kepada Guru sebelum mengirim pengajuan.', 'warning');
+      return;
+    }
+
+    const badReason = checkRevisionBadWords(cleanReason);
+    const badChat = checkRevisionBadWords(cleanChat);
+    if (badReason.has || badChat.has) {
+      showToast('Pesan atau alasan mengandung kata tidak pantas. Mohon gunakan bahasa sopan.', 'error');
+      return;
+    }
+
+    let selectedGiven: AssessmentRecord | undefined;
+    if (revisionType === 'EDIT_GIVEN') {
+      selectedGiven = myGivenAssessments.find(a => a.id === selectedGivenAssessmentId);
+      if (!selectedGiven) {
+        showToast('Pilih penilaian rekan yang ingin diubah terlebih dahulu.', 'warning');
+        return;
+      }
+    }
+
     setSubmittingRevision(true);
     try {
-      const revRef = doc(collection(db, 'gradeRevisionRequests'));
-      await setDoc(revRef, {
-        id: revRef.id,
+      const targetStage = selectedGiven ? selectedGiven.stage : revisionStage;
+      const reqId = await createGradeRevisionRequestWithChat({
         classId: activeClass.id,
-        studentId: user.uid,
-        studentName: user.displayName,
-        role: user.role,
-        stage: revisionStage,
-        reason: revisionReason.trim(),
-        status: 'PENDING',
-        createdAt: new Date().toISOString(),
+        student: { uid: user.uid, displayName: user.displayName, role: user.role },
+        requestType: revisionType,
+        stage: targetStage,
+        targetAssessmentId: selectedGiven?.id,
+        targetStudentId: selectedGiven ? selectedGiven.studentId : user.uid,
+        targetStudentName: selectedGiven ? selectedGiven.studentName : user.displayName,
+        targetAssessorName: selectedGiven ? user.displayName : undefined,
+        currentScore: selectedGiven ? selectedGiven.totalScore : (stageScores[targetStage] ?? undefined),
+        reason: cleanReason,
+        initialChatMessage: cleanChat,
       });
-      await notifyTeachers(activeClass.id, {
-        title: 'Pengajuan Revisi Nilai',
-        message: `${user.displayName} (${user.role}) mengajukan revisi nilai tahap ${revisionStage}. Alasan: "${revisionReason.trim()}"`,
-        category: 'Nilai',
-        link: 'moderasi',
-        senderName: user.displayName,
-      });
-      showToast('Pengajuan revisi nilai berhasil dikirim ke Guru Pengampu.', 'success');
+      showToast('Pengajuan dan pesan chat berhasil dikirim ke Guru. Menunggu konfirmasi guru.', 'success');
       setIsRevisionModalOpen(false);
       setRevisionReason('');
+      setRevisionChatMessage('');
+      setActiveRevisionRequestId(reqId);
     } catch (err: any) {
-      showToast('Gagal mengajukan revisi: ' + err.message, 'error');
+      showToast('Gagal mengajukan revisi: ' + (err?.message || 'Unknown'), 'error');
     } finally {
       setSubmittingRevision(false);
     }
@@ -381,6 +440,259 @@ export const MyGradeModule: React.FC = () => {
   if (loading) return <div className="p-12 text-center text-slate-400 text-xs">Memuat...</div>;
   if (!user) return null;
 
+  const classRevisionRequests = myRevisionRequests.filter(r => r.classId === activeClass?.id);
+
+  const renderRevisionRequestsCard = () => (
+    <div className="p-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-sm space-y-3 print:hidden">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <div>
+          <h3 className="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+            <MessageSquare className="w-4 h-4 text-purple-600 dark:text-purple-400" />
+            Pengajuan &amp; Chat Revisi Nilai ({classRevisionRequests.length})
+          </h3>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+            Ajukan izin ubah nilai rekan atau peninjauan nilai kepada guru disertai chat konfirmasi langsung.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={openRevisionModal}
+          className="px-3.5 py-2 rounded-xl bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs shrink-0"
+        >
+          <Clock className="w-3.5 h-3.5" /> Ajukan Revisi Nilai
+        </button>
+      </div>
+
+      {classRevisionRequests.length === 0 ? (
+        <p className="text-xs text-slate-400 italic py-2">
+          Belum ada pengajuan revisi nilai. Klik &ldquo;Ajukan Revisi Nilai&rdquo; untuk mengirim permohonan &amp; chat ke Guru.
+        </p>
+      ) : (
+        <div className="space-y-2">
+          {classRevisionRequests.map(req => {
+            const badgeCls =
+              req.status === 'APPROVED'
+                ? 'bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-500/20 dark:text-emerald-300 dark:border-emerald-500/40'
+                : req.status === 'REJECTED'
+                  ? 'bg-rose-100 text-rose-800 border-rose-300 dark:bg-rose-500/20 dark:text-rose-300 dark:border-rose-500/40'
+                  : req.status === 'COMPLETED'
+                    ? 'bg-blue-100 text-blue-800 border-blue-300 dark:bg-blue-500/20 dark:text-blue-300 dark:border-blue-500/40'
+                    : 'bg-amber-100 text-amber-800 border-amber-300 dark:bg-amber-500/20 dark:text-amber-300 dark:border-amber-500/40';
+            const statusText =
+              req.status === 'APPROVED'
+                ? 'Disetujui Guru'
+                : req.status === 'REJECTED'
+                  ? 'Ditolak Guru'
+                  : req.status === 'COMPLETED'
+                    ? 'Nilai Diperbarui'
+                    : 'Menunggu Konfirmasi';
+
+            return (
+              <div
+                key={req.id}
+                className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              >
+                <div className="min-w-0 space-y-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-[10px] font-extrabold px-2 py-0.5 rounded bg-indigo-100 dark:bg-indigo-500/20 text-indigo-800 dark:text-indigo-200">
+                      {req.requestType === 'EDIT_GIVEN' ? 'Ubah Nilai ke Teman' : 'Tinjau Nilai Saya'}
+                    </span>
+                    <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
+                      Tahap {req.stage}
+                      {req.targetStudentName ? ` • ${req.targetStudentName}` : ''}
+                    </span>
+                    <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded border ${badgeCls}`}>
+                      {statusText}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-700 dark:text-slate-200 line-clamp-1">
+                    {req.reason}
+                  </p>
+                  {req.lastMessagePreview && (
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 italic truncate">
+                      Chat terakhir ({req.lastMessageBy || 'Pengguna'}): &ldquo;{req.lastMessagePreview}&rdquo;
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  {req.status === 'APPROVED' && req.requestType === 'EDIT_GIVEN' && (
+                    <button
+                      type="button"
+                      onClick={() => window.dispatchEvent(new CustomEvent('spppt-navigate', { detail: { module: 'nilai' } }))}
+                      className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px]"
+                    >
+                      Ubah Nilai
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setActiveRevisionRequestId(req.id)}
+                    className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[11px] flex items-center gap-1"
+                  >
+                    <MessageSquare className="w-3.5 h-3.5" /> Buka Chat Guru
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+
+  const renderRevisionModals = () => (
+    <>
+      {isRevisionModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-sm overflow-y-auto">
+          <div className="w-full max-w-lg bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-700 overflow-hidden my-auto">
+            <div className="p-5 bg-gradient-to-r from-purple-600 to-indigo-600 text-white flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-black">Ajukan Izin Revisi Nilai &amp; Chat Guru</h3>
+                <p className="text-[11px] text-purple-100 mt-0.5">
+                  Perubahan nilai memerlukan konfirmasi persetujuan guru melalui notifikasi &amp; chat.
+                </p>
+              </div>
+              <button type="button" onClick={() => setIsRevisionModalOpen(false)} className="p-1 rounded-lg hover:bg-white/20">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form onSubmit={handleRequestRevision} className="p-5 space-y-4">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Jenis Pengajuan Revisi
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setRevisionType('EDIT_GIVEN')}
+                    className={`p-3 rounded-xl border text-left transition ${
+                      revisionType === 'EDIT_GIVEN'
+                        ? 'border-purple-600 bg-purple-50 dark:bg-purple-500/15 text-purple-900 dark:text-purple-100'
+                        : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    <p className="text-xs font-black">Ubah Nilai ke Teman</p>
+                    <p className="text-[10px] opacity-80 mt-0.5">Buka kunci nilai rekan yang pernah Anda kirim.</p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRevisionType('REVIEW_RECEIVED')}
+                    className={`p-3 rounded-xl border text-left transition ${
+                      revisionType === 'REVIEW_RECEIVED'
+                        ? 'border-purple-600 bg-purple-50 dark:bg-purple-500/15 text-purple-900 dark:text-purple-100'
+                        : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    <p className="text-xs font-black">Tinjau Nilai yang Diterima</p>
+                    <p className="text-[10px] opacity-80 mt-0.5">Minta guru memeriksa nilai Anda pada tahap tertentu.</p>
+                  </button>
+                </div>
+              </div>
+
+              {revisionType === 'EDIT_GIVEN' ? (
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    Pilih Penilaian Rekan yang Ingin Diubah <span className="text-rose-500">*</span>
+                  </label>
+                  {myGivenAssessments.length === 0 ? (
+                    <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 text-[11px] text-amber-800 dark:text-amber-200">
+                      Anda belum pernah mengirim penilaian rekan di kelas ini. Pilih &ldquo;Tinjau Nilai yang Diterima&rdquo; jika ingin membahas nilai Anda.
+                    </div>
+                  ) : (
+                    <select
+                      value={selectedGivenAssessmentId}
+                      onChange={e => {
+                        setSelectedGivenAssessmentId(e.target.value);
+                        const found = myGivenAssessments.find(a => a.id === e.target.value);
+                        if (found) setRevisionStage(found.stage);
+                      }}
+                      className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-white"
+                    >
+                      {myGivenAssessments.map(a => (
+                        <option key={a.id} value={a.id}>
+                          {a.studentName} ({a.studentRole}) — {a.stage} • Skor {a.totalScore}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+              ) : (
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">Tahap Produksi</label>
+                  <select
+                    value={revisionStage}
+                    onChange={e => setRevisionStage(e.target.value as ProductionStage)}
+                    className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-white"
+                  >
+                    {STAGES.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+                  </select>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  Alasan Pengajuan Revisi <span className="text-rose-500">*</span>
+                </label>
+                <textarea
+                  rows={2}
+                  required
+                  value={revisionReason}
+                  onChange={e => setRevisionReason(e.target.value)}
+                  placeholder="Contoh: Salah pencet indikator nomor 2 / ada bukti kontribusi tambahan..."
+                  className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium text-slate-800 dark:text-white"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  Pesan Chat Pembuka ke Guru (Wajib) <span className="text-rose-500">*</span>
+                </label>
+                <textarea
+                  rows={3}
+                  required
+                  value={revisionChatMessage}
+                  onChange={e => setRevisionChatMessage(e.target.value)}
+                  placeholder="Tulis pesan sopan kepada Guru untuk menjelaskan permohonan izin ubah nilai Anda..."
+                  className="w-full p-2.5 rounded-xl border border-purple-300 dark:border-purple-500/40 bg-purple-50/40 dark:bg-slate-800 text-xs font-medium text-slate-800 dark:text-white"
+                />
+                <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-1">
+                  Ruang chat Guru ↔ Siswa otomatis terbuka setelah Anda mengirim pengajuan.
+                </p>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setIsRevisionModalOpen(false)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={submittingRevision || (revisionType === 'EDIT_GIVEN' && myGivenAssessments.length === 0)}
+                  className="px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  {submittingRevision ? 'Mengirim...' : 'Kirim Pengajuan & Chat Guru'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {activeRevisionRequestId && (
+        <GradeRevisionChatModal
+          requestId={activeRevisionRequestId}
+          initialRequest={myRevisionRequests.find(r => r.id === activeRevisionRequestId) || null}
+          onClose={() => setActiveRevisionRequestId(null)}
+        />
+      )}
+    </>
+  );
+
   // ============ GATE 1: PEER ASSESSMENT ============
   if (!peerGateUnlocked) {
     return (
@@ -452,6 +764,9 @@ export const MyGradeModule: React.FC = () => {
           hidePersonalScores
           compact
         />
+
+        {renderRevisionRequestsCard()}
+        {renderRevisionModals()}
       </div>
     );
   }
@@ -491,6 +806,9 @@ export const MyGradeModule: React.FC = () => {
           hidePersonalScores
           compact
         />
+
+        {renderRevisionRequestsCard()}
+        {renderRevisionModals()}
       </div>
     );
   }
@@ -511,6 +829,9 @@ export const MyGradeModule: React.FC = () => {
           customRoleWeights={customRoleWeights}
           compact
         />
+
+        {renderRevisionRequestsCard()}
+        {renderRevisionModals()}
       </div>
     );
   }
@@ -564,7 +885,7 @@ export const MyGradeModule: React.FC = () => {
             </div>
           </div>
           <div className="flex items-center gap-2 flex-wrap print:hidden">
-            <button onClick={() => setIsRevisionModalOpen(true)} className="px-4 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs flex items-center gap-2 shadow-lg"><Clock className="w-4 h-4" /> Ajukan Revisi Nilai</button>
+            <button onClick={openRevisionModal} className="px-4 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs flex items-center gap-2 shadow-lg"><Clock className="w-4 h-4" /> Ajukan Revisi Nilai</button>
             <button onClick={handleWAAskTeacher} className="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-bold text-xs flex items-center gap-2 shadow-lg"><MessageCircle className="w-4 h-4" /> Tanya Guru</button>
             <button onClick={handleDownload} className="px-4 py-2.5 rounded-xl bg-blue-500 hover:bg-blue-600 text-white font-bold text-xs flex items-center gap-2 shadow-lg"><Download className="w-4 h-4" /> Unduh Rapor</button>
             <button onClick={() => setTimeout(() => window.print(), 300)} className="px-4 py-2.5 rounded-xl bg-white text-amber-800 hover:bg-amber-50 font-bold text-xs flex items-center gap-2 shadow-lg"><Printer className="w-4 h-4" /> PDF</button>
@@ -708,43 +1029,13 @@ export const MyGradeModule: React.FC = () => {
         )}
       </div>
 
+      {renderRevisionRequestsCard()}
+
       <div className="hidden print:block text-center text-[10px] text-slate-500 pt-4 border-t">
         SP-PPT — SMP Negeri 10 Samarinda • T.A. 2025/2026 • Dicetak: {new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' })}
       </div>
 
-      {isRevisionModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-sm">
-          <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-700 overflow-hidden">
-            <div className="p-5 bg-gradient-to-r from-purple-600 to-indigo-600 text-white flex items-center justify-between">
-              <h3 className="text-base font-black">Ajukan Revisi Nilai</h3>
-              <button onClick={() => setIsRevisionModalOpen(false)} className="p-1 rounded-lg hover:bg-white/20"><X className="w-5 h-5" /></button>
-            </div>
-            <form onSubmit={handleRequestRevision} className="p-5 space-y-4">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">Tahap Produksi</label>
-                <select value={revisionStage} onChange={(e) => setRevisionStage(e.target.value as ProductionStage)}
-                  className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-white">
-                  {STAGES.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">Alasan Pengajuan Revisi</label>
-                <textarea rows={3} required value={revisionReason} onChange={(e) => setRevisionReason(e.target.value)}
-                  placeholder="Jelaskan mengapa Anda mengajukan revisi nilai pada tahap ini..."
-                  className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-white" />
-              </div>
-              <div className="flex justify-end gap-2 pt-2">
-                <button type="button" onClick={() => setIsRevisionModalOpen(false)}
-                  className="px-4 py-2 rounded-xl border text-xs font-bold text-slate-600 dark:text-slate-300">Batal</button>
-                <button type="submit" disabled={submittingRevision}
-                  className="px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold disabled:opacity-50">
-                  {submittingRevision ? 'Mengirim...' : 'Kirim Pengajuan'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      {renderRevisionModals()}
     </div>
   );
 };

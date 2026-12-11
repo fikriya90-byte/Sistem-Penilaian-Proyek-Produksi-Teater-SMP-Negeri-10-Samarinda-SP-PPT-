@@ -148,7 +148,7 @@ export function getOfflineClassSnapshot<T = any>(classId: string): { savedAt: nu
 // ============================================================
 // PERSISTENT OFFLINE OUTBOX QUEUE (AUTO-SYNC SAAT ONLINE)
 // ============================================================
-export type OutboxItemType = 'sheet_assessment' | 'sheet_extra' | 'sheet_batch_backup';
+export type OutboxItemType = 'sheet_assessment' | 'sheet_extra' | 'sheet_batch_backup' | 'sheet_kas_archive';
 
 export interface OfflineOutboxItem {
   id: string;

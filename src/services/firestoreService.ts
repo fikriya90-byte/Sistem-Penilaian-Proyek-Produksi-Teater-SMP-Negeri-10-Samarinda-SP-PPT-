@@ -6,7 +6,8 @@ import {
 import { auth, db, handleFirestoreError, OperationType } from '../core/firebase';
 import {
   AssessmentRecord, AttendanceRecord, AttendanceSession, AuditLogItem,
-  BroadcastMessage, ClassRoom, ProductionDocument, ProductionProject,
+  BroadcastMessage, ClassRoom, GradeRevisionMessage, GradeRevisionRequest,
+  KasArchiveRecord, ProductionDocument, ProductionProject,
   PromptBookScene, ScheduleEvent, StudentComplaint, SystemNotification,
   TaskItem, UserProfile, UserRole,
 } from '../core/types';
@@ -216,7 +217,7 @@ export async function fetchClasses(forceRefresh = false): Promise<ClassRoom[]> {
     return [];
   };
 
-  if (!auth.currentUser || !isBrowserOnline()) {
+  if (!isBrowserOnline()) {
     return cachedV1.data || readLegacyCache();
   }
 
@@ -240,7 +241,9 @@ export async function fetchClasses(forceRefresh = false): Promise<ClassRoom[]> {
     } catch (error) {
       const fallback = cachedV1.data || readLegacyCache();
       if (fallback.length > 0) return fallback;
-      handleFirestoreError(error, OperationType.LIST, 'classes');
+      if (auth.currentUser) {
+        handleFirestoreError(error, OperationType.LIST, 'classes');
+      }
       return [];
     } finally {
       pendingClassesFetch = null;
@@ -779,14 +782,30 @@ export async function createNotification(notif: Omit<SystemNotification, 'id'>):
 export async function notifyTeachers(classId: string, notif: any): Promise<void> {
   try {
     const users = await fetchUsersByClass(classId);
-    const guruList = users.filter(u => u.role === 'Guru Pengampu' || u.role === 'Admin' || u.role === 'Super Admin');
+    const guruList = users.filter(u =>
+      u.role === 'Guru Pengampu' ||
+      u.role === 'Guru Pembina' ||
+      u.role === 'Admin' ||
+      u.role === 'Super Admin'
+    );
     if (guruList.length === 0) return;
     const batch = writeBatch(db);
     guruList.forEach(u => {
       const notifRef = doc(collection(db, 'notifications'));
       batch.set(notifRef, sanitizeData({
-        id: notifRef.id, userId: u.uid, classId, title: notif.title, message: notif.message,
-        category: notif.category, read: false, link: notif.link || '', createdAt: new Date().toISOString(),
+        id: notifRef.id,
+        userId: u.uid,
+        classId,
+        title: notif.title,
+        message: notif.message,
+        category: notif.category,
+        read: false,
+        link: notif.link || '',
+        requestId: notif.requestId,
+        senderId: notif.senderId,
+        senderName: notif.senderName,
+        actionType: notif.actionType,
+        createdAt: new Date().toISOString(),
       }));
     });
     await batch.commit();
@@ -808,6 +827,10 @@ export async function notifyUsers(userIds: string[], notif: any): Promise<void> 
         category: notif.category,
         read: false,
         link: notif.link || '',
+        requestId: notif.requestId,
+        senderId: notif.senderId,
+        senderName: notif.senderName,
+        actionType: notif.actionType,
         createdAt: new Date().toISOString(),
       }));
     });
@@ -877,4 +900,391 @@ export async function recordAuditLog(log: Omit<AuditLogItem, 'id' | 'timestamp'>
   } catch (error) {
     console.warn('Non-fatal audit log write error:', error);
   }
+}
+
+// ==========================================
+// GRADE REVISION REQUESTS & MANDATORY CHAT
+// ==========================================
+export function subscribeGradeRevisionRequestsForClass(
+  classId: string,
+  onUpdate: (requests: GradeRevisionRequest[]) => void
+) {
+  const q = query(collection(db, 'gradeRevisionRequests'), where('classId', '==', classId), limit(100));
+  return onSnapshot(q,
+    snap => {
+      const list = snap.docs.map(d => ({ ...d.data(), id: d.id } as GradeRevisionRequest));
+      list.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+      onUpdate(list);
+    },
+    error => { console.warn('[subscribeGradeRevisionRequestsForClass] error:', error); }
+  );
+}
+
+export function subscribeMyGradeRevisionRequests(
+  studentId: string,
+  onUpdate: (requests: GradeRevisionRequest[]) => void
+) {
+  const q = query(collection(db, 'gradeRevisionRequests'), where('studentId', '==', studentId), limit(50));
+  return onSnapshot(q,
+    snap => {
+      const list = snap.docs.map(d => ({ ...d.data(), id: d.id } as GradeRevisionRequest));
+      list.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+      onUpdate(list);
+    },
+    error => { console.warn('[subscribeMyGradeRevisionRequests] error:', error); }
+  );
+}
+
+export function subscribeGradeRevisionMessages(
+  requestId: string,
+  onUpdate: (messages: GradeRevisionMessage[]) => void
+) {
+  const q = query(collection(db, 'gradeRevisionRequests', requestId, 'messages'), limit(120));
+  return onSnapshot(q,
+    snap => {
+      const list = snap.docs.map(d => ({ ...d.data(), id: d.id } as GradeRevisionMessage));
+      list.sort((a, b) => new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime());
+      onUpdate(list);
+    },
+    error => { console.warn('[subscribeGradeRevisionMessages] error:', error); }
+  );
+}
+
+export async function createGradeRevisionRequestWithChat(params: {
+  classId: string;
+  student: { uid: string; displayName: string; role: string };
+  requestType: 'EDIT_GIVEN' | 'REVIEW_RECEIVED';
+  stage: any;
+  targetAssessmentId?: string;
+  targetStudentId?: string;
+  targetStudentName?: string;
+  targetAssessorName?: string;
+  currentScore?: number;
+  reason: string;
+  initialChatMessage: string;
+}): Promise<string> {
+  const now = new Date().toISOString();
+  const reqRef = doc(collection(db, 'gradeRevisionRequests'));
+  const msgRef = doc(collection(db, 'gradeRevisionRequests', reqRef.id, 'messages'));
+  const chatText = params.initialChatMessage.trim().slice(0, 1000);
+  const cleanReason = params.reason.trim().slice(0, 1000);
+
+  const reqData: GradeRevisionRequest = {
+    id: reqRef.id,
+    classId: params.classId,
+    studentId: params.student.uid,
+    studentName: params.student.displayName,
+    role: params.student.role,
+    requestType: params.requestType,
+    stage: params.stage,
+    targetAssessmentId: params.targetAssessmentId,
+    targetStudentId: params.targetStudentId,
+    targetStudentName: params.targetStudentName,
+    targetAssessorName: params.targetAssessorName,
+    currentScore: params.currentScore,
+    reason: cleanReason,
+    status: 'PENDING',
+    lastMessagePreview: chatText.slice(0, 200),
+    lastMessageAt: now,
+    lastMessageBy: params.student.displayName,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  const msgData: GradeRevisionMessage = {
+    id: msgRef.id,
+    requestId: reqRef.id,
+    classId: params.classId,
+    senderId: params.student.uid,
+    senderName: params.student.displayName,
+    senderRole: params.student.role,
+    text: chatText,
+    createdAt: now,
+  };
+
+  await setDoc(reqRef, sanitizeData(reqData));
+  await setDoc(msgRef, sanitizeData(msgData));
+
+  const targetDesc = params.requestType === 'EDIT_GIVEN'
+    ? `ubah nilai untuk ${params.targetStudentName || 'teman'} (${params.stage})`
+    : `tinjau nilai tahap ${params.stage}`;
+
+  await notifyTeachers(params.classId, {
+    title: `Pengajuan Ubah Nilai — ${params.student.displayName}`,
+    message: `${params.student.displayName} (${params.student.role}) mengajukan izin ${targetDesc}. Pesan: "${chatText.slice(0, 140)}"`,
+    category: 'Nilai',
+    link: 'notifikasi',
+    requestId: reqRef.id,
+    senderId: params.student.uid,
+    senderName: params.student.displayName,
+    actionType: 'GRADE_REVISION_REQUEST',
+  });
+
+  return reqRef.id;
+}
+
+export async function sendGradeRevisionMessage(params: {
+  requestId: string;
+  classId: string;
+  sender: { uid: string; displayName: string; role: string };
+  text: string;
+  recipientUserIds?: string[];
+  notifyTeachersFlag?: boolean;
+}): Promise<void> {
+  const now = new Date().toISOString();
+  const cleanText = params.text.trim().slice(0, 1000);
+  if (!cleanText) return;
+
+  const msgRef = doc(collection(db, 'gradeRevisionRequests', params.requestId, 'messages'));
+  await setDoc(msgRef, sanitizeData({
+    id: msgRef.id,
+    requestId: params.requestId,
+    classId: params.classId,
+    senderId: params.sender.uid,
+    senderName: params.sender.displayName,
+    senderRole: params.sender.role,
+    text: cleanText,
+    createdAt: now,
+  }));
+
+  await updateDoc(doc(db, 'gradeRevisionRequests', params.requestId), {
+    lastMessagePreview: cleanText.slice(0, 200),
+    lastMessageAt: now,
+    lastMessageBy: params.sender.displayName,
+    updatedAt: now,
+  });
+
+  if (params.notifyTeachersFlag) {
+    await notifyTeachers(params.classId, {
+      title: `Chat Revisi Nilai — ${params.sender.displayName}`,
+      message: cleanText.slice(0, 180),
+      category: 'Nilai',
+      link: 'notifikasi',
+      requestId: params.requestId,
+      senderId: params.sender.uid,
+      senderName: params.sender.displayName,
+      actionType: 'GRADE_REVISION_REQUEST',
+    });
+  } else if (params.recipientUserIds && params.recipientUserIds.length > 0) {
+    await notifyUsers(params.recipientUserIds, {
+      classId: params.classId,
+      title: `Balasan Guru (Revisi Nilai) — ${params.sender.displayName}`,
+      message: cleanText.slice(0, 180),
+      category: 'Nilai',
+      link: 'notifikasi',
+      requestId: params.requestId,
+      senderId: params.sender.uid,
+      senderName: params.sender.displayName,
+      actionType: 'GRADE_REVISION_REQUEST',
+    });
+  }
+}
+
+export async function approveGradeRevisionRequest(params: {
+  request: GradeRevisionRequest;
+  teacher: { uid: string; displayName: string; role: string };
+  teacherNote?: string;
+}): Promise<void> {
+  const now = new Date().toISOString();
+  const { request, teacher, teacherNote } = params;
+  const note = (teacherNote || '').trim().slice(0, 1000);
+
+  await updateDoc(doc(db, 'gradeRevisionRequests', request.id), sanitizeData({
+    status: 'APPROVED',
+    approvedBy: teacher.displayName,
+    approvedByUid: teacher.uid,
+    approvedAt: now,
+    teacherNote: note || 'Disetujui oleh guru.',
+    updatedAt: now,
+  }));
+
+  // Jika jenis pengajuan adalah izin ubah nilai yang pernah dikirim ke teman,
+  // buka kunci isFinal pada dokumen assessment agar siswa bisa memperbarui nilainya.
+  if (request.requestType === 'EDIT_GIVEN' && request.targetAssessmentId) {
+    try {
+      const targetSnap = await getDoc(doc(db, 'assessments', request.targetAssessmentId));
+      if (targetSnap.exists()) {
+        await updateDoc(doc(db, 'assessments', request.targetAssessmentId), {
+          isFinal: false,
+          revisionUnlockedAt: now,
+          revisionRequestId: request.id,
+          updatedAt: now,
+        });
+      }
+    } catch (err) {
+      console.warn('[approveGradeRevisionRequest] unlock assessment non-fatal:', err);
+    }
+  }
+
+  // Catat pesan konfirmasi otomatis di ruang chat
+  const confirmText = request.requestType === 'EDIT_GIVEN'
+    ? `✅ Guru menyetujui izin ubah nilai untuk ${request.targetStudentName || 'rekan'} (${request.stage}). Silakan buka menu Penilaian untuk mengirim nilai baru.${note ? ` Catatan: ${note}` : ''}`
+    : `✅ Guru menyetujui peninjauan nilai tahap ${request.stage}.${note ? ` Catatan: ${note}` : ''}`;
+
+  await sendGradeRevisionMessage({
+    requestId: request.id,
+    classId: request.classId,
+    sender: teacher,
+    text: confirmText,
+  });
+
+  await notifyUsers([request.studentId], {
+    classId: request.classId,
+    title: '✅ Izin Ubah Nilai Disetujui Guru',
+    message: confirmText,
+    category: 'Nilai',
+    link: request.requestType === 'EDIT_GIVEN' ? 'nilai' : 'nilai-saya',
+    requestId: request.id,
+    senderId: teacher.uid,
+    senderName: teacher.displayName,
+    actionType: 'GRADE_REVISION_REQUEST',
+  });
+
+  await recordAuditLog({
+    userId: teacher.uid,
+    userName: teacher.displayName,
+    role: teacher.role as UserRole,
+    action: 'UPDATE',
+    targetType: 'GradeRevisionRequest',
+    targetId: request.id,
+    details: `Menyetujui pengajuan revisi nilai ${request.studentName} (${request.requestType}, ${request.stage})`,
+  });
+}
+
+export async function rejectGradeRevisionRequest(params: {
+  request: GradeRevisionRequest;
+  teacher: { uid: string; displayName: string; role: string };
+  teacherNote?: string;
+}): Promise<void> {
+  const now = new Date().toISOString();
+  const { request, teacher, teacherNote } = params;
+  const note = (teacherNote || '').trim().slice(0, 1000) || 'Pengajuan revisi belum dapat disetujui saat ini.';
+
+  await updateDoc(doc(db, 'gradeRevisionRequests', request.id), sanitizeData({
+    status: 'REJECTED',
+    approvedBy: teacher.displayName,
+    approvedByUid: teacher.uid,
+    approvedAt: now,
+    teacherNote: note,
+    updatedAt: now,
+  }));
+
+  const rejectText = `❌ Pengajuan revisi nilai (${request.stage}) ditolak guru. Alasan: ${note}`;
+
+  await sendGradeRevisionMessage({
+    requestId: request.id,
+    classId: request.classId,
+    sender: teacher,
+    text: rejectText,
+  });
+
+  await notifyUsers([request.studentId], {
+    classId: request.classId,
+    title: 'Pengajuan Revisi Nilai Ditolak',
+    message: rejectText,
+    category: 'Nilai',
+    link: 'notifikasi',
+    requestId: request.id,
+    senderId: teacher.uid,
+    senderName: teacher.displayName,
+    actionType: 'GRADE_REVISION_REQUEST',
+  });
+
+  await recordAuditLog({
+    userId: teacher.uid,
+    userName: teacher.displayName,
+    role: teacher.role as UserRole,
+    action: 'UPDATE',
+    targetType: 'GradeRevisionRequest',
+    targetId: request.id,
+    details: `Menolak pengajuan revisi nilai ${request.studentName} (${request.stage}): ${note}`,
+  });
+}
+
+export async function markGradeRevisionCompleted(requestId: string): Promise<void> {
+  const now = new Date().toISOString();
+  try {
+    await updateDoc(doc(db, 'gradeRevisionRequests', requestId), {
+      status: 'COMPLETED',
+      completedAt: now,
+      updatedAt: now,
+    });
+  } catch (err) {
+    console.warn('[markGradeRevisionCompleted] non-fatal:', err);
+  }
+}
+
+// ==========================================
+// KAS ARCHIVES (ARSIP KAS FIREBASE)
+// ==========================================
+export async function fetchKasArchives(classId: string): Promise<KasArchiveRecord[]> {
+  if (!classId) return [];
+  const q = query(collection(db, 'kasArchives'), where('classId', '==', classId), limit(50));
+  const snap = await getDocs(q);
+  const list = snap.docs.map(d => ({ ...d.data(), id: d.id, source: 'firebase' as const } as KasArchiveRecord));
+  list.sort((a, b) => new Date(b.archivedAt || 0).getTime() - new Date(a.archivedAt || 0).getTime());
+  return list;
+}
+
+export async function saveKasArchiveToFirebase(archive: KasArchiveRecord): Promise<void> {
+  await setDoc(doc(db, 'kasArchives', archive.id), sanitizeData({
+    ...archive,
+    source: undefined,
+  }));
+}
+
+export async function restoreKasArchiveFromFirebase(params: {
+  archive: KasArchiveRecord;
+  currentClassId: string;
+}): Promise<{ restoredPeriods: number; restoredPayments: number; restoredEntries: number }> {
+  const { archive, currentClassId } = params;
+  const classId = currentClassId || archive.classId;
+
+  // Bersihkan data kas aktif saat ini sebelum memulihkan arsip terpilih
+  const [curSettings, curPeriods, curPayments, curEntries] = await Promise.all([
+    getDocs(query(collection(db, 'kasSettings'), where('classId', '==', classId))),
+    getDocs(query(collection(db, 'kasPeriods'), where('classId', '==', classId))),
+    getDocs(query(collection(db, 'kasPayments'), where('classId', '==', classId))),
+    getDocs(query(collection(db, 'cashEntries'), where('classId', '==', classId))),
+  ]);
+
+  const toDelete = [...curSettings.docs, ...curPeriods.docs, ...curPayments.docs, ...curEntries.docs];
+  for (let i = 0; i < toDelete.length; i += 400) {
+    const batch = writeBatch(db);
+    toDelete.slice(i, i + 400).forEach(d => batch.delete(d.ref));
+    await batch.commit();
+  }
+
+  // Tulis ulang seluruh data dari arsip terpilih
+  const writeOps: Array<{ col: string; id: string; data: Record<string, any> }> = [];
+  if (archive.kasSetting && archive.kasSetting.id) {
+    writeOps.push({
+      col: 'kasSettings',
+      id: archive.kasSetting.id,
+      data: { ...archive.kasSetting, classId, restoredFromArchiveId: archive.id, restoredAt: new Date().toISOString() },
+    });
+  }
+  (archive.periods || []).forEach((p: any) => {
+    if (p?.id) writeOps.push({ col: 'kasPeriods', id: p.id, data: { ...p, classId } });
+  });
+  (archive.payments || []).forEach((pay: any) => {
+    if (pay?.id) writeOps.push({ col: 'kasPayments', id: pay.id, data: { ...pay, classId } });
+  });
+  (archive.cashEntries || []).forEach((entry: any) => {
+    if (entry?.id) writeOps.push({ col: 'cashEntries', id: entry.id, data: { ...entry, classId } });
+  });
+
+  for (let i = 0; i < writeOps.length; i += 400) {
+    const batch = writeBatch(db);
+    writeOps.slice(i, i + 400).forEach(op => {
+      batch.set(doc(db, op.col, op.id), sanitizeData(op.data));
+    });
+    await batch.commit();
+  }
+
+  return {
+    restoredPeriods: (archive.periods || []).length,
+    restoredPayments: (archive.payments || []).length,
+    restoredEntries: (archive.cashEntries || []).length,
+  };
 }

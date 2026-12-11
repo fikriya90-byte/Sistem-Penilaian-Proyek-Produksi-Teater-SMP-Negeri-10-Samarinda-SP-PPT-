@@ -4,9 +4,9 @@ import {
   TrendingUp, AlertTriangle, RefreshCw, CheckCircle, XCircle,
   Clock, Star, ChevronDown, ChevronRight, FileSpreadsheet, Target,
   Layers, Calendar, Info, Sigma, Eye, User as UserIcon, Link2, Upload, CloudDownload, Settings, School, Sparkles,
-  Image as ImageIcon, ArrowRight, MessageSquare,
+  Image as ImageIcon, ArrowRight, MessageSquare, Edit3, X,
 } from 'lucide-react';
-import { doc, onSnapshot } from 'firebase/firestore';
+import { doc, onSnapshot, setDoc, collection } from 'firebase/firestore';
 import { db } from '../../core/firebase';
 import { useAuth } from '../../core/authContext';
 import {
@@ -14,6 +14,7 @@ import {
   fetchSheetAssessmentsWithDiagnostics, SheetDiagnosticsResult,
   getSheetBackupUrl, saveSheetBackupUrl, syncSheetRowsToFirestore,
   inferAssessorCategory, loadSharedSheetBackupUrl, assessmentLogicalKey, fetchSheetConfig,
+  saveAssessmentWithBackup, backupRecordToSheetBestEffort,
 } from '../../core/sheetBackup';
 import { useToast } from '../common/Toast';
 import {
@@ -26,7 +27,7 @@ import {
 import {
   fetchUsersByClass, subscribeAssessments, subscribeAttendanceSessions,
   subscribeAllAttendanceRecords, subscribeDeadlinesByClass,
-  subscribeDeadlineSubmissionsByClass,
+  subscribeDeadlineSubmissionsByClass, recordAuditLog,
 } from '../../services/firestoreService';
 import { exportMultiSheetXLSX } from '../../utils/exportXLSX';
 import { exportStudentGradeDetailPNG, exportWhoAssessesWhomPNG } from '../../utils/exportGradeImage';
@@ -177,6 +178,7 @@ export const GradeRecapModule: React.FC = () => {
   // ✅ Staff bisa lihat semua, siswa hanya lihat diri sendiri
   const isStaff = isTeacher || isGuruPengampu || isAdminRole || isPimprod;
   const canConfigureSheet = isTeacher || isGuruPengampu || isAdminRole;
+  const canReviseGrades = isTeacher || isGuruPengampu || isAdminRole;
   const isStudent = !isStaff;
 
   const [users, setUsers] = useState<UserProfile[]>([]);
@@ -204,6 +206,13 @@ export const GradeRecapModule: React.FC = () => {
   const [whoStageFilter, setWhoStageFilter] = useState<string>('ALL');
   const [whoCategoryFilter, setWhoCategoryFilter] = useState<string>('ALL');
   const [whoStudentFilter, setWhoStudentFilter] = useState<string>('ALL');
+
+  // ✅ Modal Revisi Nilai langsung oleh Guru dari Rekap Nilai / Siapa Menilai Siapa
+  const [editingAssessment, setEditingAssessment] = useState<AssessmentRecord | null>(null);
+  const [editScore, setEditScore] = useState('');
+  const [editScoresMap, setEditScoresMap] = useState<Record<string, number>>({});
+  const [editReason, setEditReason] = useState('');
+  const [isSavingRevision, setIsSavingRevision] = useState(false);
 
   // ✅ Status & konfigurasi Apps Script (Google Sheet)
   const [sheetUrlInput, setSheetUrlInput] = useState<string>(() => getSheetBackupUrl());
@@ -893,6 +902,7 @@ export const GradeRecapModule: React.FC = () => {
           'Predikat',
           'Rincian Skor Indikator',
           'Komentar / Catatan',
+          'Status Revisi Guru',
           'Waktu Penilaian',
         ],
         rows: validAssessments.map((a, i) => {
@@ -904,6 +914,10 @@ export const GradeRecapModule: React.FC = () => {
                 .map(([k, v]) => `${k}: ${v}`)
                 .join(', ')
             : '-';
+          const rev = a.teacherRevision;
+          const revStatus = rev
+            ? `Direvisi oleh ${rev.revisedBy} (${rev.originalScore} ➔ ${rev.newScore}): ${rev.reason}`
+            : 'Asli';
           return [
             i + 1,
             a.assessorName || '-',
@@ -917,6 +931,7 @@ export const GradeRecapModule: React.FC = () => {
             pred.predikat,
             scoresDetail,
             a.comment || '-',
+            revStatus,
             a.createdAt ? new Date(a.createdAt).toLocaleString('id-ID') : '-',
           ];
         }),
@@ -993,6 +1008,118 @@ export const GradeRecapModule: React.FC = () => {
       showToast(`📸 Gambar daftar siapa menilai siapa disimpan (${file})!`, 'success');
     } catch (err: any) {
       showToast('Gagal membuat gambar: ' + (err?.message || 'Unknown'), 'error');
+    }
+  };
+
+  // ✅ Revisi Nilai langsung oleh Guru dari Siapa Menilai Siapa / Rincian Penilai
+  const handleOpenRevision = (rec: AssessmentRecord) => {
+    if (!canReviseGrades) return;
+    setEditingAssessment(rec);
+    setEditScore(String(rec.totalScore ?? ''));
+    setEditScoresMap({ ...(rec.scores || {}) });
+    setEditReason(rec.teacherRevision?.reason || '');
+  };
+
+  const handleIndicatorScoreAdjust = (indId: string, val: number) => {
+    const next = { ...editScoresMap, [indId]: val };
+    setEditScoresMap(next);
+    const vals = Object.values(next);
+    if (vals.length > 0) {
+      const avg = vals.reduce((s, n) => s + n, 0) / vals.length;
+      const pct = Math.round(avg * 25 * 10) / 10;
+      setEditScore(String(pct));
+    }
+  };
+
+  const handleSaveRevision = async () => {
+    if (!user || !editingAssessment || !activeClass || !canReviseGrades) return;
+    const num = Number(editScore.replace(',', '.'));
+    if (!Number.isFinite(num) || num < 0 || num > 100) {
+      showToast('Nilai harus berupa angka antara 0 dan 100.', 'warning');
+      return;
+    }
+    if (!editReason.trim()) {
+      showToast('Harap isi alasan revisi nilai untuk transparansi.', 'warning');
+      return;
+    }
+
+    setIsSavingRevision(true);
+    try {
+      const now = new Date().toISOString();
+      const roundedScore = Math.round(num * 10) / 10;
+      const customId = editingAssessment.id || `${editingAssessment.assessorId}_${editingAssessment.studentId}_${editingAssessment.stage}`;
+      const targetRef = doc(db, 'assessments', customId);
+
+      // 1. Catat riwayat versi lama ke assessmentHistory (jika belum tersimpan / sebelum ditimpa)
+      try {
+        const histRef = doc(collection(db, 'assessmentHistory'));
+        await setDoc(histRef, {
+          ...editingAssessment,
+          id: histRef.id,
+          originalId: customId,
+          supersededAt: now,
+          supersededBy: user.displayName,
+          supersededByUid: user.uid,
+          revisionReason: editReason.trim(),
+        });
+      } catch (histErr) {
+        console.warn('[GradeRecapModule] non-fatal assessmentHistory write:', histErr);
+      }
+
+      const cleanRecord: any = { ...editingAssessment };
+      delete cleanRecord._source;
+
+      const updatedRecord: AssessmentRecord = {
+        ...cleanRecord,
+        id: customId,
+        classId: editingAssessment.classId || activeClass.id,
+        scores: Object.keys(editScoresMap).length > 0 ? editScoresMap : (editingAssessment.scores || {}),
+        totalScore: roundedScore,
+        isFinal: true,
+        version: (editingAssessment.version || 1) + 1,
+        teacherRevision: {
+          revisedAt: now,
+          revisedBy: user.displayName,
+          revisedByUid: user.uid,
+          originalScore: editingAssessment.totalScore,
+          newScore: roundedScore,
+          reason: editReason.trim(),
+        },
+        updatedAt: now,
+      };
+
+      const saveDest = await saveAssessmentWithBackup(updatedRecord, () =>
+        setDoc(targetRef, updatedRecord, { merge: true })
+      );
+      if (saveDest === 'firestore') {
+        backupRecordToSheetBestEffort(updatedRecord).catch(() => {});
+      }
+
+      // Perbarui state lokal jika bersumber dari Sheet agar UI langsung sinkron
+      setSheetRows(prev => {
+        const idx = prev.findIndex(r => assessmentLogicalKey(r as any) === assessmentLogicalKey(updatedRecord as any));
+        if (idx === -1) return prev;
+        const copy = [...prev];
+        copy[idx] = updatedRecord;
+        return copy;
+      });
+
+      await recordAuditLog({
+        userId: user.uid,
+        userName: user.displayName,
+        role: user.role,
+        action: 'UPDATE',
+        targetType: 'AssessmentRevision',
+        targetId: customId,
+        details: `Revisi guru (Rekap Nilai): ${editingAssessment.assessorName} ➔ ${editingAssessment.studentName} (${editingAssessment.stage}) dari ${editingAssessment.totalScore} ke ${roundedScore}. Alasan: ${editReason.trim()}`,
+      });
+
+      showToast(`✅ Nilai berhasil direvisi menjadi ${roundedScore} & riwayat tersimpan!`, 'success');
+      setEditingAssessment(null);
+    } catch (err: any) {
+      showToast('Gagal menyimpan revisi: ' + (err?.message || 'Unknown'), 'error');
+    } finally {
+      setIsSavingRevision(false);
     }
   };
 
@@ -1673,9 +1800,19 @@ export const GradeRecapModule: React.FC = () => {
                           <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-500/30">
                             {STAGE_LABEL[a.stage as ProductionStage] || a.stage}
                           </span>
-                          <span className={`text-[10px] font-black px-2 py-0.5 rounded-md border ${pred.color}`}>
+                          <span className={`text-[10px] font-black px-2 py-0.5 rounded-md border font-mono ${pred.color}`}>
                             {a.totalScore} ({pred.predikat})
                           </span>
+                          {canReviseGrades && (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenRevision(a)}
+                              className="text-[10px] font-bold px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 dark:bg-amber-500/15 dark:hover:bg-amber-500/25 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-500/40 flex items-center gap-1 transition"
+                            >
+                              <Edit3 className="w-3 h-3" />
+                              Revisi Nilai
+                            </button>
+                          )}
                         </div>
                       </div>
 
@@ -1692,6 +1829,18 @@ export const GradeRecapModule: React.FC = () => {
                               </span>
                             );
                           })}
+                        </div>
+                      )}
+
+                      {a.teacherRevision && (
+                        <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 text-[11px] text-amber-900 dark:text-amber-200 flex items-start gap-2">
+                          <Edit3 className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                          <div>
+                            <p className="font-bold">
+                              Direvisi Guru ({a.teacherRevision.originalScore} ➔ {a.teacherRevision.newScore}) oleh {a.teacherRevision.revisedBy}
+                            </p>
+                            <p className="text-[10px] opacity-90">Alasan: {a.teacherRevision.reason}</p>
+                          </div>
                         </div>
                       )}
 
@@ -1971,9 +2120,21 @@ export const GradeRecapModule: React.FC = () => {
                                                       {a.assessorRole || '-'} • {CATEGORY_LABEL[cat] || cat}
                                                     </p>
                                                   </div>
-                                                  <span className={`text-[10px] font-black px-2 py-0.5 rounded-md border shrink-0 ${pred.color}`}>
-                                                    {a.totalScore} ({pred.predikat})
-                                                  </span>
+                                                  <div className="flex items-center gap-1 shrink-0">
+                                                    <span className={`text-[10px] font-black px-2 py-0.5 rounded-md border font-mono ${pred.color}`}>
+                                                      {a.totalScore} ({pred.predikat})
+                                                    </span>
+                                                    {canReviseGrades && (
+                                                      <button
+                                                        type="button"
+                                                        onClick={() => handleOpenRevision(a)}
+                                                        className="p-1 rounded-md bg-amber-50 hover:bg-amber-100 dark:bg-amber-500/15 dark:hover:bg-amber-500/25 text-amber-700 dark:text-amber-300 border border-amber-300 dark:border-amber-500/40 transition print:hidden"
+                                                        title={`Revisi nilai dari ${a.assessorName}`}
+                                                      >
+                                                        <Edit3 className="w-3 h-3" />
+                                                      </button>
+                                                    )}
+                                                  </div>
                                                 </div>
 
                                                 {a.scores && Object.keys(a.scores).length > 0 && (
@@ -1991,6 +2152,12 @@ export const GradeRecapModule: React.FC = () => {
                                                       );
                                                     })}
                                                   </div>
+                                                )}
+
+                                                {a.teacherRevision && (
+                                                  <p className="text-[10px] font-semibold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 rounded-lg px-2 py-1">
+                                                    ✏️ Direvisi Guru: {a.teacherRevision.originalScore} ➔ {a.teacherRevision.newScore} ({a.teacherRevision.reason})
+                                                  </p>
                                                 )}
 
                                                 {a.comment && a.comment.trim() && (
@@ -2025,6 +2192,130 @@ export const GradeRecapModule: React.FC = () => {
           </div>
         </div>
       ))}
+
+      {/* MODAL REVISI NILAI GURU */}
+      {editingAssessment && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4 backdrop-blur-xs print:hidden">
+          <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-lg w-full p-6 space-y-4 shadow-2xl border border-slate-200 dark:border-slate-700 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="text-base font-black text-slate-900 dark:text-white flex items-center gap-2">
+                  <Edit3 className="w-5 h-5 text-amber-600" />
+                  Revisi Nilai Penilaian
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  Penilai: <strong>{editingAssessment.assessorName}</strong> ({editingAssessment.assessorRole}) ➔ Siswa: <strong>{editingAssessment.studentName}</strong> ({STAGE_LABEL[editingAssessment.stage as ProductionStage] || editingAssessment.stage})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingAssessment(null)}
+                className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-slate-800 dark:hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-between text-xs">
+              <span className="text-slate-600 dark:text-slate-300 font-semibold">Nilai Sebelum Revisi</span>
+              <span className="text-base font-black font-mono text-slate-900 dark:text-white">
+                {editingAssessment.totalScore} ({getPredikat(editingAssessment.totalScore).predikat})
+              </span>
+            </div>
+
+            {Object.keys(editScoresMap).length > 0 && (() => {
+              const targetRole = normalizeUserRole(editingAssessment.studentRole);
+              const inds = INDICATORS[editingAssessment.stage]?.[targetRole] || [];
+              return (
+                <div className="space-y-2">
+                  <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300 block">
+                    Sesuaikan Skor Indikator (Opsional — Otomatis Hitung Total)
+                  </label>
+                  <div className="space-y-1.5 max-h-44 overflow-y-auto pr-1">
+                    {Object.entries(editScoresMap).map(([indId, val]) => {
+                      const indObj = inds.find(x => x.id === indId);
+                      return (
+                        <div key={indId} className="flex items-center justify-between gap-2 p-2 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700">
+                          <span className="text-[11px] text-slate-700 dark:text-slate-200 font-medium leading-tight">
+                            {indObj ? indObj.text : indId}
+                          </span>
+                          <div className="flex items-center gap-1 shrink-0">
+                            {[1, 2, 3, 4].map(n => (
+                              <button
+                                key={n}
+                                type="button"
+                                onClick={() => handleIndicatorScoreAdjust(indId, n)}
+                                className={`w-7 h-7 rounded-lg text-xs font-black transition ${
+                                  val === n
+                                    ? 'bg-indigo-600 text-white shadow-xs'
+                                    : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:border-indigo-400'
+                                }`}
+                              >
+                                {n}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })()}
+
+            <div>
+              <label className="text-xs font-bold text-slate-700 dark:text-slate-200 block mb-1">
+                Nilai Akhir Baru (0 – 100) *
+              </label>
+              <input
+                type="number"
+                min={0}
+                max={100}
+                step="0.1"
+                value={editScore}
+                onChange={e => setEditScore(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm font-black font-mono text-slate-900 dark:text-white"
+              />
+            </div>
+
+            <div>
+              <label className="text-xs font-bold text-slate-700 dark:text-slate-200 block mb-1">
+                Alasan / Catatan Revisi Guru *
+              </label>
+              <textarea
+                rows={3}
+                value={editReason}
+                onChange={e => setEditReason(e.target.value)}
+                placeholder="Contoh: Penyesuaian setelah klarifikasi bukti kerja siswa / koreksi nilai ekstrem."
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
+              />
+              <p className="text-[10px] text-slate-400 mt-1">
+                Nilai lama dicatat permanen ke riwayat penilaian agar tetap transparan.
+              </p>
+            </div>
+
+            <div className="flex gap-2 justify-end pt-2">
+              <button
+                type="button"
+                onClick={() => setEditingAssessment(null)}
+                disabled={isSavingRevision}
+                className="px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-bold text-xs"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveRevision}
+                disabled={isSavingRevision}
+                className="px-5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-black text-xs shadow-sm disabled:opacity-60 flex items-center gap-1.5"
+              >
+                <CheckCircle className="w-4 h-4" />
+                {isSavingRevision ? 'Menyimpan...' : 'Simpan Revisi'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <div className="hidden print:block text-center text-[10px] text-slate-500 pt-4 border-t border-slate-300">
         SP-PPT — SMP Negeri 10 Samarinda • T.A. 2025/2026 •{' '}

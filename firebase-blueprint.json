@@ -343,6 +343,75 @@
         "timestamp": { "type": "string" }
       },
       "required": ["id", "action", "timestamp"]
+    },
+    "GradeRevisionRequest": {
+      "title": "GradeRevisionRequest",
+      "description": "Student grade revision / peer re-edit request with mandatory chat thread and teacher approval",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "classId": { "type": "string" },
+        "studentId": { "type": "string" },
+        "studentName": { "type": "string" },
+        "role": { "type": "string" },
+        "requestType": { "type": "string", "description": "EDIT_GIVEN | REVIEW_RECEIVED" },
+        "stage": { "type": "string" },
+        "targetAssessmentId": { "type": "string" },
+        "targetStudentId": { "type": "string" },
+        "targetStudentName": { "type": "string" },
+        "targetAssessorName": { "type": "string" },
+        "currentScore": { "type": "number" },
+        "reason": { "type": "string", "maxLength": 1000 },
+        "status": { "type": "string", "description": "PENDING | APPROVED | REJECTED | COMPLETED" },
+        "approvedBy": { "type": "string" },
+        "approvedByUid": { "type": "string" },
+        "approvedAt": { "type": "string" },
+        "teacherNote": { "type": "string", "maxLength": 1000 },
+        "lastMessagePreview": { "type": "string", "maxLength": 300 },
+        "lastMessageAt": { "type": "string" },
+        "lastMessageBy": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "classId", "studentId", "studentName", "requestType", "stage", "reason", "status", "createdAt"]
+    },
+    "GradeRevisionMessage": {
+      "title": "GradeRevisionMessage",
+      "description": "Chat message inside a grade revision request thread",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "requestId": { "type": "string" },
+        "classId": { "type": "string" },
+        "senderId": { "type": "string" },
+        "senderName": { "type": "string" },
+        "senderRole": { "type": "string" },
+        "text": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["id", "requestId", "classId", "senderId", "senderName", "text", "createdAt"]
+    },
+    "KasArchive": {
+      "title": "KasArchive",
+      "description": "Archived Kas book bundle (settings, periods, payments, cashEntries, summary) recallable from Firebase and synced with Google Sheet",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "classId": { "type": "string" },
+        "className": { "type": "string" },
+        "title": { "type": "string", "maxLength": 200 },
+        "archivedAt": { "type": "string" },
+        "archivedBy": { "type": "string" },
+        "archivedByUid": { "type": "string" },
+        "reason": { "type": "string", "maxLength": 500 },
+        "summary": { "type": "object" },
+        "kasSetting": { "type": "object" },
+        "periods": { "type": "array" },
+        "payments": { "type": "array" },
+        "cashEntries": { "type": "array" },
+        "sheetSyncedAt": { "type": "string" }
+      },
+      "required": ["id", "classId", "title", "archivedAt", "archivedByUid", "summary"]
     }
   },
   "firestore": {
@@ -377,6 +446,18 @@
     "/assessments/{assessmentId}": {
       "schema": "Assessment",
       "description": "Assessment records"
+    },
+    "/assessmentHistory/{historyId}": {
+      "schema": "Assessment",
+      "description": "Immutable snapshots of revised assessments"
+    },
+    "/gradeRevisionRequests/{requestId}": {
+      "schema": "GradeRevisionRequest",
+      "description": "Student requests for grade revision or re-editing"
+    },
+    "/gradeRevisionRequests/{requestId}/messages/{messageId}": {
+      "schema": "GradeRevisionMessage",
+      "description": "Student-teacher chat messages for grade revision requests"
     },
     "/attendanceSessions/{sessionId}": {
       "schema": "AttendanceSession",
@@ -413,6 +494,10 @@
     "/auditLogs/{logId}": {
       "schema": "AuditLog",
       "description": "Audit logs"
+    },
+    "/kasArchives/{archiveId}": {
+      "schema": "KasArchive",
+      "description": "Archived Kas snapshots per class"
     }
   }
 }

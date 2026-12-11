@@ -147,6 +147,7 @@ export interface AssessmentRecord {
   assessorName: string;
   assessorRole: UserRole;
   assessorCategory: AssessorCategory;
+  assessorType?: string;
   stage: ProductionStage;
   scores: Record<string, number>;
   autoScores?: {
@@ -166,6 +167,8 @@ export interface AssessmentRecord {
     newScore: number;
     reason: string;
   };
+  revisionUnlockedAt?: string;
+  revisionRequestId?: string;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -230,6 +233,10 @@ export interface SystemNotification {
   category: 'Tugas' | 'Nilai' | 'Pengumuman' | 'Urgent' | 'Reminder' | 'Feedback' | 'Sistem' | 'Keuangan';
   read: boolean;
   link?: string;
+  requestId?: string;
+  senderId?: string;
+  senderName?: string;
+  actionType?: 'GRADE_REVISION_REQUEST';
   createdAt: string;
 }
 
@@ -356,4 +363,71 @@ export interface StageConfig {
   notes: string;
   updatedAt: string;
   updatedBy: string;
+}
+
+export type GradeRevisionRequestType = 'EDIT_GIVEN' | 'REVIEW_RECEIVED';
+export type GradeRevisionRequestStatus = 'PENDING' | 'APPROVED' | 'REJECTED' | 'COMPLETED';
+
+export interface GradeRevisionRequest {
+  id: string;
+  classId: string;
+  studentId: string;
+  studentName: string;
+  role: UserRole | string;
+  requestType: GradeRevisionRequestType;
+  stage: ProductionStage;
+  targetAssessmentId?: string;
+  targetStudentId?: string;
+  targetStudentName?: string;
+  targetAssessorName?: string;
+  currentScore?: number;
+  reason: string;
+  status: GradeRevisionRequestStatus;
+  approvedBy?: string;
+  approvedByUid?: string;
+  approvedAt?: string;
+  teacherNote?: string;
+  lastMessagePreview?: string;
+  lastMessageAt?: string;
+  lastMessageBy?: string;
+  completedAt?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface GradeRevisionMessage {
+  id: string;
+  requestId: string;
+  classId: string;
+  senderId: string;
+  senderName: string;
+  senderRole: UserRole | string;
+  text: string;
+  createdAt: string;
+}
+
+export interface KasArchiveRecord {
+  id: string;
+  classId: string;
+  className: string;
+  title: string;
+  archivedAt: string;
+  archivedBy: string;
+  archivedByUid: string;
+  reason?: string;
+  summary: {
+    totalIncome: number;
+    totalExpense: number;
+    saldoKasSiswa: number;
+    balance: number;
+    periodCount: number;
+    entryCount: number;
+    paidCount: number;
+  };
+  kasSetting: Record<string, any> | null;
+  periods: any[];
+  payments: any[];
+  cashEntries: any[];
+  sheetSyncedAt?: string;
+  source?: 'firebase' | 'sheet';
 }
