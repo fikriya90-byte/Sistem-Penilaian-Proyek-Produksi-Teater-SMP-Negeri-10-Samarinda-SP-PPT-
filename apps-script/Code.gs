@@ -360,19 +360,20 @@ function handleGetConfig_(ss, classId) {
 }
 
 function handleClassByCode_(ss, code) {
-  var target = String(code || '').trim().toLowerCase();
+  var target = String(code || '').replace(/-+/g, '').trim().toLowerCase();
   if (!target) return { ok: false };
   var sh = ss.getSheetByName(getExtraSheetName_('configs'));
   if (!sh || sh.getLastRow() < 2) return { ok: false };
 
   var data = sh.getDataRange().getValues();
   for (var i = 1; i < data.length; i++) {
-    var chunk = String(data[i][6] || '');
-    if (chunk.toLowerCase().indexOf(target) === -1) continue;
+    var chunk = String(data[i][6] || '').replace(/-+/g, '').toLowerCase();
+    if (chunk.indexOf(target) === -1) continue;
     var res = handleGetExtra_(ss, String(data[i][0] || ''), 'configs');
     if (res && res.ok && res.records && res.records.classes && res.records.classes.length) {
       var c = res.records.classes[0];
-      if (String(c.code || '').trim().toLowerCase() === target) {
+      var cCodeNorm = String(c.code || '').replace(/-+/g, '').trim().toLowerCase();
+      if (cCodeNorm === target || cCodeNorm.indexOf(target) !== -1 || target.indexOf(cCodeNorm) !== -1) {
         return { ok: true, class: { id: c.id, name: c.name, code: c.code } };
       }
     }

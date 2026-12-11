@@ -1261,8 +1261,9 @@ export async function lookupClassByCodePublic(code: string): Promise<{ id: strin
   if (!sheetUrl || !code || !code.trim()) return null;
   try {
     const separator = sheetUrl.includes('?') ? '&' : '?';
+    const cleanCode = code.replace(/-+/g, '').trim();
     const { json } = await requestAppsScript(
-      `${sheetUrl}${separator}action=classByCode&code=${encodeURIComponent(code.trim())}`,
+      `${sheetUrl}${separator}action=classByCode&code=${encodeURIComponent(cleanCode)}`,
       { method: 'GET' }
     );
     return json.ok ? (json.class as any) : null;

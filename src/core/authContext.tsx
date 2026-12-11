@@ -356,7 +356,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       teacherClassIds = validClasses.map(c => c.id);
       validClass = validClasses[0];
     } else {
-      validClass = classes.find(c => c.code.toLowerCase() === data.classCode.trim().toLowerCase());
+      const normInputCode = data.classCode.replace(/-+/g, '').trim().toUpperCase();
+      validClass = classes.find(c => (c.code || '').replace(/-+/g, '').trim().toUpperCase() === normInputCode);
       if (!validClass) {
         // Belum login: daftar kelas tidak bisa dibaca dari Firestore, jadi cek kode lewat Apps Script.
         validClass = ((await lookupClassByCodePublic(data.classCode)) as any) || undefined;
