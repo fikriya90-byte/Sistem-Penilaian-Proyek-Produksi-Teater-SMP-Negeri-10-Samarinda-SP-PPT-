@@ -7,8 +7,9 @@ import { auth, db } from './firebase';
 import { checkAndSeedDatabase } from './seedData';
 import { ClassRoom, UserProfile, UserRole } from './types';
 import { fetchClasses, fetchUserProfile, recordAuditLog, notifyTeachers } from '../services/firestoreService';
-import { doc, increment, getDoc } from 'firebase/firestore';
+import { doc, increment, getDoc, getDocs, collection } from 'firebase/firestore';
 import { qSetDoc, qUpdateDoc } from './firestoreQueue'; 
+import { getCached } from './offlineCache'; 
 import {
   TEACHER_INVITE_CODE,
   getDivisionFromRole,
@@ -357,13 +358,39 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       validClass = validClasses[0];
     } else {
       const normInputCode = data.classCode.replace(/-+/g, '').trim().toUpperCase();
+      // 1. Check in-memory classes
       validClass = classes.find(c => (c.code || '').replace(/-+/g, '').trim().toUpperCase() === normInputCode);
+
+      // 2. Check cached classes in localStorage
       if (!validClass) {
-        // Belum login: daftar kelas tidak bisa dibaca dari Firestore, jadi cek kode lewat Apps Script.
+        const cachedRes = getCached<ClassRoom[]>('classes:all', 30 * 24 * 3600 * 1000, true);
+        if (cachedRes.data && cachedRes.data.length > 0) {
+          validClass = cachedRes.data.find(c => (c.code || '').replace(/-+/g, '').trim().toUpperCase() === normInputCode);
+        }
+      }
+
+      // 3. Check Firestore classes collection directly (now permitted publicly)
+      if (!validClass) {
+        try {
+          const classSnap = await getDocs(collection(db, 'classes'));
+          for (const docSnap of classSnap.docs) {
+            const cData = docSnap.data() as ClassRoom;
+            const cCode = (cData.code || '').replace(/-+/g, '').trim().toUpperCase();
+            if (cCode === normInputCode) {
+              validClass = { id: docSnap.id, ...cData };
+              break;
+            }
+          }
+        } catch (_) { /* ignore */ }
+      }
+
+      // 4. Fallback to Apps Script public code lookup
+      if (!validClass) {
         validClass = ((await lookupClassByCodePublic(data.classCode)) as any) || undefined;
       }
+
       if (!validClass) {
-        return { success: false, message: 'Kode Kelas tidak valid.' };
+        return { success: false, message: 'Kode Kelas tidak valid. Pastikan kode kelas yang dimasukkan sudah benar.' };
       }
     }
 

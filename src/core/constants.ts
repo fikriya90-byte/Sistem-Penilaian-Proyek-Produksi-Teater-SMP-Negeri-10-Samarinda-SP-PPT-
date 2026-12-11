@@ -174,8 +174,7 @@ export function isTeacherAssessorRole(assessorRole: string | undefined | null): 
 }
 
 export function isTeacherExemptFromGradingRole(targetRole: string | undefined | null): boolean {
-  const norm = normalizeUserRole(targetRole);
-  return norm === 'Sutradara' || norm === 'Pimpinan Produksi';
+  return false;
 }
 
 export const ASSESSMENT_MATRIX: Record<string, { category: string, roles: string[] }[]> = {

@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import {
   Award, Printer, MessageSquare, CheckCircle, Clock, Target,
   BarChart3, Star, TrendingUp, Bot, EyeOff, Users, Shield,
-  Sparkles, Info, Lock, Send, Download, MessageCircle, AlertCircle,
+  Sparkles, Info, Lock, Send, Download, MessageCircle, AlertCircle, X,
 } from 'lucide-react';
 import {
   RadarChart, PolarGrid, PolarAngleAxis, PolarRadiusAxis, Radar,
@@ -16,8 +16,8 @@ import {
   normalizeUserRole, isPemeranRole, canRoleAssessTarget,
 } from '../../core/constants';
 import { AssessmentRecord, ProductionStage } from '../../core/types';
-import { subscribeAssessments } from '../../services/firestoreService';
-import { collection, query, where, onSnapshot, doc } from 'firebase/firestore';
+import { subscribeAssessments, notifyTeachers } from '../../services/firestoreService';
+import { collection, query, where, onSnapshot, doc, setDoc } from 'firebase/firestore';
 import { db } from '../../core/firebase';
 import { exportMultiSheetXLSX } from '../../utils/exportXLSX';
 import { subscribeSheetAssessments, mergeAssessments, fetchSheetConfig } from '../../core/sheetBackup';
@@ -124,6 +124,49 @@ export const MyGradeModule: React.FC = () => {
     const t = setInterval(() => setTick(n => n + 1), 30000);
     return () => clearInterval(t);
   }, []);
+
+  const [isRevisionModalOpen, setIsRevisionModalOpen] = useState(false);
+  const [revisionStage, setRevisionStage] = useState<ProductionStage>('PELAKSANAAN');
+  const [revisionReason, setRevisionReason] = useState('');
+  const [submittingRevision, setSubmittingRevision] = useState(false);
+
+  const handleRequestRevision = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || !activeClass) return;
+    if (!revisionReason.trim()) {
+      showToast('Harap tuliskan alasan pengajuan revisi nilai.', 'warning');
+      return;
+    }
+    setSubmittingRevision(true);
+    try {
+      const revRef = doc(collection(db, 'gradeRevisionRequests'));
+      await setDoc(revRef, {
+        id: revRef.id,
+        classId: activeClass.id,
+        studentId: user.uid,
+        studentName: user.displayName,
+        role: user.role,
+        stage: revisionStage,
+        reason: revisionReason.trim(),
+        status: 'PENDING',
+        createdAt: new Date().toISOString(),
+      });
+      await notifyTeachers(activeClass.id, {
+        title: 'Pengajuan Revisi Nilai',
+        message: `${user.displayName} (${user.role}) mengajukan revisi nilai tahap ${revisionStage}. Alasan: "${revisionReason.trim()}"`,
+        category: 'Nilai',
+        link: 'moderasi',
+        senderName: user.displayName,
+      });
+      showToast('Pengajuan revisi nilai berhasil dikirim ke Guru Pengampu.', 'success');
+      setIsRevisionModalOpen(false);
+      setRevisionReason('');
+    } catch (err: any) {
+      showToast('Gagal mengajukan revisi: ' + err.message, 'error');
+    } finally {
+      setSubmittingRevision(false);
+    }
+  };
 
   const canBypassGate = isGuruPengampu || isAdminRole;
 
@@ -521,6 +564,7 @@ export const MyGradeModule: React.FC = () => {
             </div>
           </div>
           <div className="flex items-center gap-2 flex-wrap print:hidden">
+            <button onClick={() => setIsRevisionModalOpen(true)} className="px-4 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs flex items-center gap-2 shadow-lg"><Clock className="w-4 h-4" /> Ajukan Revisi Nilai</button>
             <button onClick={handleWAAskTeacher} className="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-bold text-xs flex items-center gap-2 shadow-lg"><MessageCircle className="w-4 h-4" /> Tanya Guru</button>
             <button onClick={handleDownload} className="px-4 py-2.5 rounded-xl bg-blue-500 hover:bg-blue-600 text-white font-bold text-xs flex items-center gap-2 shadow-lg"><Download className="w-4 h-4" /> Unduh Rapor</button>
             <button onClick={() => setTimeout(() => window.print(), 300)} className="px-4 py-2.5 rounded-xl bg-white text-amber-800 hover:bg-amber-50 font-bold text-xs flex items-center gap-2 shadow-lg"><Printer className="w-4 h-4" /> PDF</button>
@@ -667,6 +711,40 @@ export const MyGradeModule: React.FC = () => {
       <div className="hidden print:block text-center text-[10px] text-slate-500 pt-4 border-t">
         SP-PPT — SMP Negeri 10 Samarinda • T.A. 2025/2026 • Dicetak: {new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' })}
       </div>
+
+      {isRevisionModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-sm">
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-700 overflow-hidden">
+            <div className="p-5 bg-gradient-to-r from-purple-600 to-indigo-600 text-white flex items-center justify-between">
+              <h3 className="text-base font-black">Ajukan Revisi Nilai</h3>
+              <button onClick={() => setIsRevisionModalOpen(false)} className="p-1 rounded-lg hover:bg-white/20"><X className="w-5 h-5" /></button>
+            </div>
+            <form onSubmit={handleRequestRevision} className="p-5 space-y-4">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">Tahap Produksi</label>
+                <select value={revisionStage} onChange={(e) => setRevisionStage(e.target.value as ProductionStage)}
+                  className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-white">
+                  {STAGES.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">Alasan Pengajuan Revisi</label>
+                <textarea rows={3} required value={revisionReason} onChange={(e) => setRevisionReason(e.target.value)}
+                  placeholder="Jelaskan mengapa Anda mengajukan revisi nilai pada tahap ini..."
+                  className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-white" />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setIsRevisionModalOpen(false)}
+                  className="px-4 py-2 rounded-xl border text-xs font-bold text-slate-600 dark:text-slate-300">Batal</button>
+                <button type="submit" disabled={submittingRevision}
+                  className="px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold disabled:opacity-50">
+                  {submittingRevision ? 'Mengirim...' : 'Kirim Pengajuan'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
