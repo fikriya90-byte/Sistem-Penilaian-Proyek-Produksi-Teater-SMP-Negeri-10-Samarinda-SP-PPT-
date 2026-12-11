@@ -960,6 +960,9 @@ export async function createGradeRevisionRequestWithChat(params: {
   targetStudentName?: string;
   targetAssessorName?: string;
   currentScore?: number;
+  proposedScores?: Record<string, number>;
+  proposedTotalScore?: number;
+  currentScores?: Record<string, number>;
   reason: string;
   initialChatMessage: string;
 }): Promise<string> {
@@ -982,6 +985,9 @@ export async function createGradeRevisionRequestWithChat(params: {
     targetStudentName: params.targetStudentName,
     targetAssessorName: params.targetAssessorName,
     currentScore: params.currentScore,
+    proposedScores: params.proposedScores,
+    proposedTotalScore: params.proposedTotalScore,
+    currentScores: params.currentScores,
     reason: cleanReason,
     status: 'PENDING',
     lastMessagePreview: chatText.slice(0, 200),
@@ -1006,12 +1012,12 @@ export async function createGradeRevisionRequestWithChat(params: {
   await setDoc(msgRef, sanitizeData(msgData));
 
   const targetDesc = params.requestType === 'EDIT_GIVEN'
-    ? `ubah nilai untuk ${params.targetStudentName || 'teman'} (${params.stage})`
+    ? `ubah nilai untuk ${params.targetStudentName || 'teman'} (${params.stage}) [Usulan Skor Baru: ${params.proposedTotalScore ?? '-'}]`
     : `tinjau nilai tahap ${params.stage}`;
 
   await notifyTeachers(params.classId, {
-    title: `Pengajuan Ubah Nilai — ${params.student.displayName}`,
-    message: `${params.student.displayName} (${params.student.role}) mengajukan izin ${targetDesc}. Pesan: "${chatText.slice(0, 140)}"`,
+    title: `Usulan Revisi Nilai — ${params.student.displayName}`,
+    message: `${params.student.displayName} (${params.student.role}) mengajukan revisi ${targetDesc}. Alasan: "${cleanReason.slice(0, 100)}"`,
     category: 'Nilai',
     link: 'notifikasi',
     requestId: reqRef.id,
@@ -1089,36 +1095,53 @@ export async function approveGradeRevisionRequest(params: {
   const { request, teacher, teacherNote } = params;
   const note = (teacherNote || '').trim().slice(0, 1000);
 
-  await updateDoc(doc(db, 'gradeRevisionRequests', request.id), sanitizeData({
-    status: 'APPROVED',
-    approvedBy: teacher.displayName,
-    approvedByUid: teacher.uid,
-    approvedAt: now,
-    teacherNote: note || 'Disetujui oleh guru.',
-    updatedAt: now,
-  }));
-
-  // Jika jenis pengajuan adalah izin ubah nilai yang pernah dikirim ke teman,
-  // buka kunci isFinal pada dokumen assessment agar siswa bisa memperbarui nilainya.
-  if (request.requestType === 'EDIT_GIVEN' && request.targetAssessmentId) {
+  // Jika terdapat usulan skor baru (EDIT_GIVEN), terapkan langsung ke dokumen assessment target
+  if (request.requestType === 'EDIT_GIVEN' && request.targetAssessmentId && request.proposedScores) {
     try {
-      const targetSnap = await getDoc(doc(db, 'assessments', request.targetAssessmentId));
+      const targetRef = doc(db, 'assessments', request.targetAssessmentId);
+      const targetSnap = await getDoc(targetRef);
       if (targetSnap.exists()) {
-        await updateDoc(doc(db, 'assessments', request.targetAssessmentId), {
-          isFinal: false,
-          revisionUnlockedAt: now,
+        const oldData = targetSnap.data();
+        const histRef = doc(collection(db, 'assessmentHistory'));
+        await setDoc(histRef, sanitizeData({
+          ...oldData,
+          id: histRef.id,
+          originalId: request.targetAssessmentId,
+          supersededAt: now,
+          supersededBy: teacher.displayName,
+          supersededByUid: teacher.uid,
+          revisionReason: `Dikonfirmasi guru dari pengajuan siswa: ${request.reason}`,
+        }));
+
+        const newTotalScore = request.proposedTotalScore ?? oldData.totalScore;
+        const newVersion = (oldData.version || 1) + 1;
+
+        await updateDoc(targetRef, {
+          scores: request.proposedScores,
+          totalScore: newTotalScore,
+          version: newVersion,
+          isFinal: true,
           revisionRequestId: request.id,
           updatedAt: now,
         });
       }
     } catch (err) {
-      console.warn('[approveGradeRevisionRequest] unlock assessment non-fatal:', err);
+      console.warn('[approveGradeRevisionRequest] apply proposed assessment non-fatal:', err);
     }
   }
 
-  // Catat pesan konfirmasi otomatis di ruang chat
+  await updateDoc(doc(db, 'gradeRevisionRequests', request.id), sanitizeData({
+    status: 'COMPLETED',
+    approvedBy: teacher.displayName,
+    approvedByUid: teacher.uid,
+    approvedAt: now,
+    completedAt: now,
+    teacherNote: note || 'Disetujui & dikonfirmasi guru.',
+    updatedAt: now,
+  }));
+
   const confirmText = request.requestType === 'EDIT_GIVEN'
-    ? `✅ Guru menyetujui izin ubah nilai untuk ${request.targetStudentName || 'rekan'} (${request.stage}). Silakan buka menu Penilaian untuk mengirim nilai baru.${note ? ` Catatan: ${note}` : ''}`
+    ? `✅ Guru telah mengonfirmasi & menerapkan revisi nilai untuk ${request.targetStudentName || 'rekan'} (${request.stage}) menjadi ${request.proposedTotalScore ?? '-'}.${note ? ` Catatan: ${note}` : ''}`
     : `✅ Guru menyetujui peninjauan nilai tahap ${request.stage}.${note ? ` Catatan: ${note}` : ''}`;
 
   await sendGradeRevisionMessage({
@@ -1130,10 +1153,10 @@ export async function approveGradeRevisionRequest(params: {
 
   await notifyUsers([request.studentId], {
     classId: request.classId,
-    title: '✅ Izin Ubah Nilai Disetujui Guru',
+    title: '✅ Revisi Nilai Dikonfirmasi & Disetujui Guru',
     message: confirmText,
     category: 'Nilai',
-    link: request.requestType === 'EDIT_GIVEN' ? 'nilai' : 'nilai-saya',
+    link: 'nilai-saya',
     requestId: request.id,
     senderId: teacher.uid,
     senderName: teacher.displayName,
@@ -1147,7 +1170,7 @@ export async function approveGradeRevisionRequest(params: {
     action: 'UPDATE',
     targetType: 'GradeRevisionRequest',
     targetId: request.id,
-    details: `Menyetujui pengajuan revisi nilai ${request.studentName} (${request.requestType}, ${request.stage})`,
+    details: `Mengonfirmasi & menerapkan usulan revisi nilai ${request.studentName} (${request.requestType}, ${request.stage})`,
   });
 }
 

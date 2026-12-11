@@ -245,7 +245,7 @@ export const GradeRevisionChatModal: React.FC<GradeRevisionChatModalProps> = ({
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <span className="text-[10px] font-extrabold px-2.5 py-0.5 rounded-md bg-indigo-100 dark:bg-indigo-500/20 text-indigo-800 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-500/30">
                   {request.requestType === 'EDIT_GIVEN'
-                    ? 'Izin Ubah Nilai ke Teman'
+                    ? 'Usulan Revisi Nilai ke Teman'
                     : 'Tinjau Nilai yang Diterima'}
                 </span>
                 <span className={`text-[10px] font-extrabold px-2.5 py-0.5 rounded-md border ${st.cls}`}>
@@ -253,20 +253,23 @@ export const GradeRevisionChatModal: React.FC<GradeRevisionChatModalProps> = ({
                 </span>
               </div>
 
-              <div className="text-xs text-slate-700 dark:text-slate-200 space-y-1">
+              <div className="text-xs text-slate-700 dark:text-slate-200 space-y-1.5">
                 {request.targetStudentName && (
-                  <p className="text-[11px]">
-                    <span className="text-slate-500 dark:text-slate-400">Sasaran Nilai:</span>{' '}
-                    <strong>{request.targetStudentName}</strong>
-                    {request.currentScore !== undefined && (
-                      <span className="ml-2 font-mono font-bold text-indigo-600 dark:text-indigo-300">
-                        (Skor saat ini: {request.currentScore})
+                  <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 space-y-1">
+                    <p className="text-[11px] font-bold text-slate-800 dark:text-white">
+                      Sasaran: {request.targetStudentName} ({request.stage})
+                    </p>
+                    <div className="flex items-center gap-3 text-xs font-mono">
+                      <span className="text-slate-500">Skor Lama: <strong>{request.currentScore ?? '-'}</strong></span>
+                      <span className="text-slate-400">➔</span>
+                      <span className="text-emerald-600 dark:text-emerald-400 font-black">
+                        Usulan Skor Baru: {request.proposedTotalScore ?? '-'}
                       </span>
-                    )}
-                  </p>
+                    </div>
+                  </div>
                 )}
                 <p className="text-[11px] bg-white dark:bg-slate-900 rounded-xl px-3 py-2 border border-slate-200 dark:border-slate-700">
-                  <strong className="text-slate-500 dark:text-slate-400">Alasan:</strong> {request.reason}
+                  <strong className="text-slate-500 dark:text-slate-400">Alasan Siswa:</strong> {request.reason}
                 </p>
                 {request.teacherNote && request.status !== 'PENDING' && (
                   <p className="text-[11px] text-emerald-800 dark:text-emerald-200 bg-emerald-50 dark:bg-emerald-500/10 rounded-xl px-3 py-1.5 border border-emerald-200 dark:border-emerald-500/30">
@@ -335,7 +338,7 @@ export const GradeRevisionChatModal: React.FC<GradeRevisionChatModalProps> = ({
                 <div className="flex items-center justify-between gap-2">
                   <p className="text-[11px] font-black text-amber-900 dark:text-amber-200 flex items-center gap-1.5">
                     <Shield className="w-4 h-4 text-amber-600 dark:text-amber-400" />
-                    Konfirmasi Guru (Persetujuan Ubah Nilai)
+                    Konfirmasi Guru (Tinjau Usulan &amp; Terapkan Nilai)
                   </p>
                   {request.requestType === 'REVIEW_RECEIVED' && (
                     <button
@@ -354,7 +357,7 @@ export const GradeRevisionChatModal: React.FC<GradeRevisionChatModalProps> = ({
                   type="text"
                   value={teacherNote}
                   onChange={e => setTeacherNote(e.target.value)}
-                  placeholder="Catatan guru (opsional saat setuju, wajib jika menolak)..."
+                  placeholder="Catatan guru (opsional saat konfirmasi, wajib jika menolak)..."
                   className="w-full px-3 py-2 rounded-xl border border-amber-300 dark:border-amber-500/40 bg-white dark:bg-slate-900 text-xs text-slate-800 dark:text-white"
                 />
                 <div className="flex items-center gap-2">
@@ -366,9 +369,9 @@ export const GradeRevisionChatModal: React.FC<GradeRevisionChatModalProps> = ({
                   >
                     <CheckCircle2 className="w-4 h-4" />
                     {processingDecision === 'approve'
-                      ? 'Menyetujui...'
+                      ? 'Menerapkan...'
                       : request.requestType === 'EDIT_GIVEN'
-                        ? 'Setujui & Buka Izin Ubah Nilai'
+                        ? 'Konfirmasi & Terapkan Nilai Baru'
                         : 'Setujui Peninjauan Nilai'}
                   </button>
                   <button

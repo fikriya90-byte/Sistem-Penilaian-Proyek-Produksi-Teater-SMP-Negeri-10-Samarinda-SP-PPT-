@@ -26,6 +26,7 @@ import {
   subscribeMyGradeRevisionRequests,
   markGradeRevisionCompleted,
   notifyTeachers,
+  createGradeRevisionRequestWithChat,
 } from '../../services/firestoreService';
 import { collection, query, where, doc } from 'firebase/firestore';
 import { qOnSnapshot, qSetDoc } from '../../core/firestoreQueue';
@@ -329,6 +330,30 @@ export const AssessmentModule: React.FC = () => {
       const existingRec = findExistingAssessmentFor(selectedStudent.uid);
       const approvedRev = findApprovedRevisionFor(selectedStudent.uid, existingRec?.id || customId);
       const now = new Date().toISOString();
+
+      if (!canManageAll && existingRec && !approvedRev) {
+        await createGradeRevisionRequestWithChat({
+          classId: activeClass.id,
+          student: { uid: user.uid, displayName: user.displayName, role: user.role },
+          requestType: 'EDIT_GIVEN',
+          stage: selectedStage,
+          targetAssessmentId: existingRec.id,
+          targetStudentId: selectedStudent.uid,
+          targetStudentName: selectedStudent.displayName,
+          targetAssessorName: existingRec.assessorName,
+          currentScore: existingRec.totalScore,
+          currentScores: existingRec.scores,
+          proposedScores: studentDraft,
+          proposedTotalScore: totalScore100,
+          reason: `Mengusulkan revisi nilai untuk ${selectedStudent.displayName} (${selectedStage}) dari ${existingRec.totalScore} ke ${totalScore100}`,
+          initialChatMessage: `Halo guru, saya ingin merevisi nilai untuk ${selectedStudent.displayName} pada tahap ${selectedStage} dari ${existingRec.totalScore} menjadi ${totalScore100}. Mohon konfirmasi dan persetujuannya.`,
+        });
+
+        showToast(`✅ Usulan revisi nilai untuk ${selectedStudent.displayName} telah dikirim ke guru. Nilai resmi lama tetap dipakai hingga guru mengonfirmasi.`, 'success');
+        setIsModalOpen(false);
+        setIsSubmitting(false);
+        return;
+      }
 
       if (existingRec) {
         try {

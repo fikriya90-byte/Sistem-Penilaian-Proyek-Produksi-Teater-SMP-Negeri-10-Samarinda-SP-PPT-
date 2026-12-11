@@ -64,6 +64,7 @@ const GUIDES: Record<string, { title: string; desc: string; tips: string[] }> = 
     desc: 'Ini adalah rapor digital Anda. Nilai akan otomatis muncul di sini setelah proses penilaian selesai.',
     tips: [
       'Jika nilai Anda terkunci (ada ikon gembok), artinya Anda belum menilai rekan kerja Anda. Selesaikan penilaian di menu "Penilaian 360".',
+      'Salah input nilai teman atau ingin nilai ditinjau? Klik "Ajukan Revisi Nilai" di halaman ini untuk mengirim permohonan & chat ke Guru.',
       'Anda bisa mengunduh rapor dalam bentuk Excel atau mencetaknya menjadi PDF.'
     ]
   },
@@ -72,7 +73,8 @@ const GUIDES: Record<string, { title: string; desc: string; tips: string[] }> = 
     desc: 'Halaman ini digunakan Anda untuk menilai rekan kerja, bawahan, atau atasan sesuai peran Anda.',
     tips: [
       'Hanya nama yang muncul di layar yang berhak Anda nilai.',
-      'Berikan nilai 1-4 dengan jujur. Jika memberi nilai di bawah standar (1 atau 2), Anda WAJIB menuliskan alasannya di kolom komentar.'
+      'Berikan nilai 1-4 dengan jujur. Jika memberi nilai di bawah standar (1 atau 2), Anda WAJIB menuliskan alasannya di kolom komentar.',
+      'Nilai yang sudah dikirim akan terkunci. Jika perlu mengubahnya, ajukan izin di menu "Nilai Saya" → setelah disetujui Guru, klik tombol "Ubah Nilai (Disetujui Guru)".'
     ]
   },
   studio: {

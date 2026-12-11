@@ -1,4 +1,5 @@
 import express from 'express';
+import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
@@ -6,8 +7,18 @@ import { createServer as createViteServer } from 'vite';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = Number(process.env.PORT || 3000);
-const HOST = '0.0.0.0';
+function getCliArg(flag: string): string | undefined {
+  const idx = process.argv.indexOf(flag);
+  if (idx !== -1 && idx + 1 < process.argv.length) {
+    return process.argv[idx + 1];
+  }
+  const prefixed = process.argv.find((arg) => arg.startsWith(`${flag}=`));
+  if (prefixed) return prefixed.slice(flag.length + 1);
+  return undefined;
+}
+
+const PORT = Number(getCliArg('--port') || process.env.PORT || 3000);
+const HOST = getCliArg('--host') || process.env.HOST || '0.0.0.0';
 
 function isAllowedAppsScriptUrl(rawUrl: string): boolean {
   try {
@@ -87,6 +98,7 @@ async function forwardAppsScriptRequest(
 
 async function startServer() {
   const app = express();
+  const httpServer = http.createServer(app);
   app.use(express.json({ limit: '5mb' }));
 
   app.get('/api/health', (_req, res) => {
@@ -113,6 +125,8 @@ async function startServer() {
     res.status(result.httpStatus).json(result.payload);
   });
 
+  let vite: Awaited<ReturnType<typeof createViteServer>> | null = null;
+
   if (process.env.NODE_ENV === 'production') {
     const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir));
@@ -120,17 +134,50 @@ async function startServer() {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   } else {
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
+    vite = await createViteServer({
+      server: {
+        middlewareMode: true,
+        hmr: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer },
+        watch: process.env.DISABLE_HMR === 'true' ? null : undefined,
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   }
 
-  app.listen(PORT, HOST, () => {
-    console.log(`[SP-PPT] Server running at http://${HOST}:${PORT}`);
+  httpServer.on('error', (err) => {
+    console.error('[SP-PPT] HTTP server error:', err);
   });
+
+  await new Promise<void>((resolve, reject) => {
+    httpServer.once('error', reject);
+    httpServer.listen(PORT, HOST, () => {
+      httpServer.off('error', reject);
+      console.log(`[SP-PPT] Server running at http://${HOST}:${PORT}`);
+      resolve();
+    });
+  });
+
+  const shutdown = async () => {
+    try {
+      await vite?.close();
+    } catch {
+      /* ignore */
+    }
+    httpServer.close(() => process.exit(0));
+  };
+
+  process.once('SIGTERM', shutdown);
+  process.once('SIGINT', shutdown);
 }
+
+process.on('unhandledRejection', (reason) => {
+  console.error('[SP-PPT] Unhandled promise rejection:', reason);
+});
+
+process.on('uncaughtException', (err) => {
+  console.error('[SP-PPT] Uncaught exception:', err);
+});
 
 startServer().catch(err => {
   console.error('[SP-PPT] Failed to start server:', err);

@@ -5,7 +5,7 @@ import {
   Wallet, Calculator, Star, MessageSquare, Timer, Camera, Music,
   Palette, Scissors, Package, ShieldCheck, Lock, KeyRound, Eye,
   FileText, Briefcase, Layers, TrendingUp, Bell, Info, AlertTriangle,
-  UserCheck, Target, Play, CheckSquare, ShieldAlert, Building2
+  UserCheck, Target, Play, CheckSquare, ShieldAlert, Building2, Edit3, Unlock
 } from 'lucide-react';
 import { APP_CONFIG } from '../../core/constants';
 import { useAuth } from '../../core/authContext';
@@ -200,6 +200,58 @@ export const GuideModule: React.FC = () => {
     },
 
     {
+      id: 'grade-revision-guide',
+      title: 'Panduan Mengubah & Edit Nilai Siswa',
+      icon: Edit3,
+      color: 'from-purple-600 to-indigo-800',
+      content: (
+        <div className="space-y-4 text-xs text-slate-700 dark:text-slate-300">
+          <div className="p-4 rounded-xl bg-purple-50 dark:bg-purple-500/10 border border-purple-200 dark:border-purple-500/30 space-y-2">
+            <h4 className="font-bold text-purple-900 dark:text-purple-200 flex items-center gap-2">
+              <Unlock className="w-4 h-4" /> A. Cara Siswa Mengubah Nilai Rekan yang Sudah Dikirim
+            </h4>
+            <p className="text-[11px] text-purple-800 dark:text-purple-300 leading-relaxed">
+              Nilai yang sudah dikirim siswa ke teman otomatis terkunci agar adil dan transparan. Untuk mengubahnya, ikuti langkah berikut:
+            </p>
+            <ol className="list-decimal pl-5 space-y-1.5 leading-relaxed">
+              <li>Buka menu <strong>Nilai Saya</strong>, lalu klik tombol <strong>Ajukan Revisi Nilai</strong>.</li>
+              <li>Pilih jenis pengajuan <strong>Ubah Nilai yang Saya Berikan</strong>.</li>
+              <li>Pilih nama teman &amp; tahap produksi yang nilainya ingin diubah, isi <strong>Alasan Pengajuan</strong>, lalu tulis <strong>Pesan Chat kepada Guru</strong> dengan bahasa sopan.</li>
+              <li>Klik <strong>Kirim Pengajuan &amp; Chat Guru</strong>. Anda dapat memantau status dan membalas chat di panel Pengajuan Revisi atau menu <strong>Notifikasi</strong>.</li>
+              <li>Tunggu Guru menyetujui melalui menu <strong>Notifikasi</strong> atau <strong>Moderasi</strong>.</li>
+              <li>Setelah disetujui, buka kembali menu <strong>Penilaian 360</strong> dan pilih tahap yang sesuai. Tombol pada nama teman tersebut berubah menjadi <strong>Ubah Nilai (Disetujui Guru)</strong>.</li>
+              <li>Klik tombol tersebut, ubah skor tiap indikator sesuai kebutuhan, lalu simpan. Nilai lama otomatis tersimpan di riwayat versi dan Guru langsung menerima notifikasi pembaruan.</li>
+            </ol>
+          </div>
+
+          <div className="p-4 rounded-xl bg-blue-50 dark:bg-blue-500/10 border border-blue-200 dark:border-blue-500/30 space-y-2">
+            <h4 className="font-bold text-blue-900 dark:text-blue-200 flex items-center gap-2">
+              <MessageSquare className="w-4 h-4" /> B. Cara Siswa Mengajukan Peninjauan Nilai yang Diterima
+            </h4>
+            <ol className="list-decimal pl-5 space-y-1.5 leading-relaxed">
+              <li>Buka menu <strong>Nilai Saya</strong> &rarr; klik <strong>Ajukan Revisi Nilai</strong>.</li>
+              <li>Pilih jenis pengajuan <strong>Tinjau Nilai yang Saya Terima</strong> dan pilih tahap produksi terkait.</li>
+              <li>Jelaskan bagian nilai atau kendala yang dirasa perlu ditinjau, lalu tulis pesan chat untuk Guru.</li>
+              <li>Guru akan berdiskusi lewat ruang chat revisi; jika ditemukan kekeliruan, Guru mengoreksi nilai secara langsung.</li>
+            </ol>
+          </div>
+
+          <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 space-y-2">
+            <h4 className="font-bold text-amber-900 dark:text-amber-200 flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4" /> C. Cara Guru Mengedit / Merevisi Nilai Siswa Secara Langsung
+            </h4>
+            <ul className="list-disc pl-5 space-y-1.5 leading-relaxed">
+              <li><strong>Edit Per Indikator (Menu Penilaian 360):</strong> Buka tab penilaian individu, pilih tahap, lalu klik tombol <strong>Edit Nilai</strong> pada siswa yang ingin diperbarui skor indikatornya.</li>
+              <li><strong>Revisi Skor Langsung (Menu Rekap Nilai / Moderasi):</strong> Klik tombol <strong>Revisi Nilai</strong> pada kartu rincian penilaian atau klik sel pada matriks <em>Siapa Menilai Siapa</em>, masukkan nilai baru (0&ndash;100) beserta <strong>Alasan Revisi</strong>, lalu simpan.</li>
+              <li><strong>Setujui Pengajuan Siswa (Menu Notifikasi / Moderasi):</strong> Buka chat pengajuan dari siswa, lalu klik <strong>Setujui &amp; Buka Kunci Edit</strong> untuk mengizinkan siswa mengubah nilainya sendiri satu kali, atau klik <strong>Tolak</strong> disertai catatan.</li>
+              <li>Setiap perubahan terekam otomatis di <strong>Log Revisi Versi</strong> dan <strong>Audit Log</strong> sehingga histori nilai asli tetap terjaga.</li>
+            </ul>
+          </div>
+        </div>
+      ),
+    },
+
+    {
       id: 'faq',
       title: 'FAQ & Troubleshooting',
       icon: HelpCircle,
@@ -207,6 +259,10 @@ export const GuideModule: React.FC = () => {
       content: (
         <div className="space-y-3 text-xs">
           {[
+            {
+              q: 'Nilai teman yang sudah saya isi terkunci, bagaimana cara mengubahnya?',
+              a: 'Buka menu Nilai Saya lalu klik "Ajukan Revisi Nilai" dan pilih "Ubah Nilai yang Saya Berikan". Setelah Guru menyetujui lewat Notifikasi/Moderasi, tombol di Penilaian 360 akan terbuka menjadi "Ubah Nilai (Disetujui Guru)".',
+            },
             {
               q: 'Apakah presensi masuk dalam nilai rapor?',
               a: 'Ya, sangat mempengaruhi. Persentase kehadiran (Hadir/Izin/Sakit) dan Alpa masuk ke dalam kriteria penilaian "Kehadiran & Kedisiplinan". Jika Anda tidak hadir di Gladi Resik atau Pementasan tanpa keterangan, nilai Anda akan otomatis dibatasi maksimal 70.',

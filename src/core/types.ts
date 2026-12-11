@@ -381,6 +381,9 @@ export interface GradeRevisionRequest {
   targetStudentName?: string;
   targetAssessorName?: string;
   currentScore?: number;
+  proposedScores?: Record<string, number>;
+  proposedTotalScore?: number;
+  currentScores?: Record<string, number>;
   reason: string;
   status: GradeRevisionRequestStatus;
   approvedBy?: string;
