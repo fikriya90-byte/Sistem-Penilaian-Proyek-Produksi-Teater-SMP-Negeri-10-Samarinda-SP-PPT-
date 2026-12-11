@@ -6,6 +6,7 @@ import { useAuth } from '../../core/authContext';
 import {
   STAGES, getAssessmentMatrix, normalizeUserRole, INDICATORS,
   PERFORMANCE_GROUP_RUBRIC, SCORE_SCALE, isTeacherExemptFromGradingRole,
+  getPredikat,
 } from '../../core/constants';
 import {
   buildGroupPerformanceAssessmentRecord,
@@ -101,6 +102,10 @@ export const AssessmentModule: React.FC = () => {
   const [perfScoreInput, setPerfScoreInput] = useState<string>('');
   const [perfComment, setPerfComment] = useState<string>('');
   const [savingPerf, setSavingPerf] = useState(false);
+
+  // State Modal Siapa Menilai Siapa
+  const [isWhoModalOpen, setIsWhoModalOpen] = useState(false);
+  const [whoSearchQuery, setWhoSearchQuery] = useState('');
 
   const canManageAll = isGuruPengampu || isAdminRole;
 
@@ -441,16 +446,108 @@ export const AssessmentModule: React.FC = () => {
     const sortedStudents = [...students].sort((a, b) =>
       (a.displayName || '').localeCompare(b.displayName || '', 'id', { sensitivity: 'base' })
     );
+
+    // Sheet 1: Rekap Nilai Siswa (Tahap Terpilih)
     const sheet1 = {
-      name: 'Rekap Penilaian',
-      headers: ['No', 'Kelas', 'Nama Siswa', 'Peran', 'Total Form', 'Status'],
+      name: `Rekap Siswa - ${selectedStage}`,
+      headers: [
+        'No',
+        'Kelas',
+        'Nama Siswa',
+        'Peran',
+        'Divisi',
+        'Tahap',
+        'Jumlah Penilai',
+        'Rata-rata Skor (0-100)',
+        'Predikat',
+        'Status Penilaian',
+      ],
       rows: sortedStudents.map((s, idx) => {
         const recs = allAssessments.filter(a => a.studentId === s.uid && a.stage === selectedStage);
-        return [idx + 1, activeClass?.name || '-', s.displayName, s.role, recs.length, recs.length > 0 ? 'Sudah Dinilai' : 'Belum'];
+        const avgScore = recs.length > 0
+          ? Math.round((recs.reduce((acc, r) => acc + (r.totalScore || 0), 0) / recs.length) * 10) / 10
+          : null;
+        const pred = avgScore !== null ? getPredikat(avgScore) : null;
+        return [
+          idx + 1,
+          activeClass?.name || '-',
+          s.displayName,
+          s.role,
+          s.divisionName || 'Pemeran',
+          selectedStage,
+          recs.length,
+          avgScore ?? '-',
+          pred ? pred.predikat : '-',
+          recs.length > 0 ? 'Sudah Dinilai' : 'Belum Dinilai',
+        ];
       }),
     };
-    exportMultiSheetXLSX(`Rekap_${activeClass?.name || 'Kelas'}_${selectedStage}.xlsx`, [sheet1]);
-    showToast('Rekap diunduh (urut abjad nama)!', 'success');
+
+    // Sheet 2: Siapa Menilai Siapa (Detail Relasi & Indikator Tahap Ini)
+    const stageAssessments = allAssessments.filter(a => a.stage === selectedStage);
+    const sheet2 = {
+      name: 'Siapa Menilai Siapa',
+      headers: [
+        'No',
+        'Nama Penilai',
+        'Peran Penilai',
+        'Kategori Hubungan',
+        'Siswa Dinilai',
+        'Peran Siswa',
+        'Divisi Siswa',
+        'Tahap',
+        'Skor Akhir (0-100)',
+        'Predikat',
+        'Rincian Skor Indikator',
+        'Komentar / Catatan',
+        'Waktu Penilaian',
+      ],
+      rows: stageAssessments.map((a, i) => {
+        const pred = getPredikat(a.totalScore);
+        const cat = (a as any).assessorCategory || 'REKAN';
+        const scoresDetail = a.scores
+          ? Object.entries(a.scores).map(([k, v]) => `${k}: ${v}`).join(', ')
+          : '-';
+        return [
+          i + 1,
+          a.assessorName || '-',
+          a.assessorRole || '-',
+          cat,
+          a.studentName || '-',
+          a.studentRole || '-',
+          a.studentDivision || '-',
+          a.stage,
+          a.totalScore ?? '-',
+          pred.predikat,
+          scoresDetail,
+          a.comment || '-',
+          a.createdAt ? new Date(a.createdAt).toLocaleString('id-ID') : '-',
+        ];
+      }),
+    };
+
+    // Sheet 3: Nilai Pertunjukan Kelompok
+    const gpRubric = getPerformanceRubricBreakdown(savedGroupPerformance.rubric);
+    const sheet3 = {
+      name: 'Nilai Pertunjukan',
+      headers: ['Parameter', 'Nilai / Keterangan'],
+      rows: [
+        ['Kelas', activeClass?.name || '-'],
+        ['Nilai Pertunjukan Kelompok (0-100)', savedGroupPerformance.score ?? 'Belum Dinilai'],
+        ['Catatan Guru', savedGroupPerformance.comment || '-'],
+        ['Terakhir Disimpan', savedGroupPerformance.updatedAt ? new Date(savedGroupPerformance.updatedAt).toLocaleString('id-ID') : '-'],
+        ['Disimpan Oleh', savedGroupPerformance.updatedBy || '-'],
+        ['', ''],
+        ['Rincian Aspek Rubrik', ''],
+        ...gpRubric.items.map(it => [`• ${it.label} (Maks ${it.maxPoints})`, it.points ?? '-']),
+      ],
+    };
+
+    exportMultiSheetXLSX(
+      `Rekap_Nilai_${activeClass?.name || 'Kelas'}_${selectedStage}_${new Date().toISOString().slice(0, 10)}.xlsx`,
+      [sheet1, sheet2, sheet3]
+    );
+    showToast(`✅ Rekap nilai dan data siapa menilai siapa (${selectedStage}) berhasil di-export!`, 'success');
   };
 
   const getStudentStatus = (studentId: string) => {
@@ -491,6 +588,14 @@ export const AssessmentModule: React.FC = () => {
             </div>
           </div>
           <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setIsWhoModalOpen(true)}
+              className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs flex items-center gap-1.5 transition shadow-xs"
+              title="Lihat riwayat siswa siapa menilai siapa"
+            >
+              <Users className="w-3.5 h-3.5" /> Lihat Siapa Menilai Siapa
+            </button>
             <button onClick={handleRekap} className="px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs flex items-center gap-1.5 transition">
               <Download className="w-3.5 h-3.5" /> Rekap Excel
             </button>
@@ -1046,6 +1151,139 @@ export const AssessmentModule: React.FC = () => {
                 className="w-full py-3 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-bold text-sm shadow-md disabled:opacity-50"
               >
                 {isSubmitting ? 'Mengirim ke Server...' : 'Kirim Final ke Server'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL LIHAT SIAPA MENILAI SIAPA */}
+      {isWhoModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-3xl bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-700 flex flex-col max-h-[85vh] overflow-hidden">
+            {/* Header */}
+            <div className="p-5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3 bg-gradient-to-r from-indigo-900/10 via-slate-50 to-white dark:from-slate-800 dark:to-slate-900 shrink-0">
+              <div className="flex items-center gap-3">
+                <span className="p-2.5 rounded-2xl bg-indigo-600 text-white shadow-xs">
+                  <Users className="w-5 h-5" />
+                </span>
+                <div>
+                  <h3 className="text-sm font-black text-slate-900 dark:text-white">
+                    Riwayat Siapa Menilai Siapa — {activeClass.name}
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Daftar form evaluasi rekan & guru untuk tahap <strong>{selectedStage}</strong>
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleRekap}
+                  className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition"
+                  title="Unduh data siapa menilai siapa ke Excel"
+                >
+                  <Download className="w-3.5 h-3.5" /> Export Excel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsWhoModalOpen(false)}
+                  className="p-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-400"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Search Bar */}
+            <div className="p-4 border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-850 shrink-0">
+              <div className="relative">
+                <Search className="w-4 h-4 absolute left-3.5 top-2.5 text-slate-400" />
+                <input
+                  type="text"
+                  placeholder="Cari nama penilai atau nama siswa yang dinilai..."
+                  value={whoSearchQuery}
+                  onChange={(e) => setWhoSearchQuery(e.target.value)}
+                  className="w-full pl-9 pr-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-white"
+                />
+              </div>
+            </div>
+
+            {/* List */}
+            <div className="p-5 overflow-y-auto flex-1 space-y-3">
+              {(() => {
+                const list = allAssessments.filter(a => {
+                  if (a.stage !== selectedStage) return false;
+                  if (!whoSearchQuery.trim()) return true;
+                  const q = whoSearchQuery.toLowerCase();
+                  return (
+                    (a.assessorName || '').toLowerCase().includes(q) ||
+                    (a.studentName || '').toLowerCase().includes(q) ||
+                    (a.assessorRole || '').toLowerCase().includes(q) ||
+                    (a.studentRole || '').toLowerCase().includes(q)
+                  );
+                });
+
+                if (list.length === 0) {
+                  return (
+                    <div className="p-12 text-center text-slate-400">
+                      <AlertCircle className="w-10 h-10 mx-auto text-slate-300 mb-2" />
+                      <p className="text-xs font-bold text-slate-600 dark:text-slate-300">Belum ada penilaian tercatat untuk tahap {selectedStage}.</p>
+                      <p className="text-[11px] text-slate-400 mt-1">Siswa atau guru belum mengirimkan form evaluasi untuk tahap ini.</p>
+                    </div>
+                  );
+                }
+
+                return list.map(a => {
+                  const pred = getPredikat(a.totalScore);
+                  const cat = (a as any).assessorCategory || 'REKAN';
+                  return (
+                    <div
+                      key={a.id}
+                      className="p-4 rounded-2xl bg-white dark:bg-slate-850 border border-slate-200 dark:border-slate-700 shadow-xs space-y-2.5"
+                    >
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 text-xs">
+                          <span className="font-bold text-slate-900 dark:text-white">{a.assessorName}</span>
+                          <span className="text-[10px] text-slate-400">({a.assessorRole})</span>
+                          <span className="text-indigo-600 font-bold px-1">➔</span>
+                          <span className="font-bold text-indigo-700 dark:text-indigo-300">{a.studentName}</span>
+                          <span className="text-[10px] text-slate-400">({a.studentRole})</span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-300">
+                            {cat}
+                          </span>
+                          <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${pred.color}`}>
+                            {a.totalScore} ({pred.predikat})
+                          </span>
+                        </div>
+                      </div>
+
+                      {a.comment && (
+                        <p className="text-xs text-slate-600 dark:text-slate-300 italic bg-slate-50 dark:bg-slate-800 p-2 rounded-xl border border-slate-100 dark:border-slate-750">
+                          &ldquo;{a.comment}&rdquo;
+                        </p>
+                      )}
+
+                      <div className="flex items-center justify-between text-[10px] text-slate-400 pt-1">
+                        <span>Tahap: {a.stage}</span>
+                        <span>{a.createdAt ? new Date(a.createdAt).toLocaleString('id-ID') : '-'}</span>
+                      </div>
+                    </div>
+                  );
+                });
+              })()}
+            </div>
+
+            {/* Footer */}
+            <div className="p-4 border-t border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 flex justify-end gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setIsWhoModalOpen(false)}
+                className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700"
+              >
+                Tutup
               </button>
             </div>
           </div>

@@ -136,7 +136,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
             { id: 'division-schedule', label: 'Jadwal Divisi', icon: Users },
             { id: 'director-timeline', label: 'Timeline Sutradara', icon: Sparkles },
             { id: 'progress-tugas', label: 'Progress Tugas', icon: TrendingUp },
-            { id: 'rekap-nilai', label: 'Rekap Nilai Akhir', icon: BarChart3 },
+            { id: 'moderasi', label: 'Siapa Menilai Siapa', icon: ShieldCheck },
+            { id: 'rekap-nilai', label: 'Rekap & Export Nilai', icon: BarChart3 },
             { id: 'booking', label: 'Booking Alat', icon: Package },
         ]},
         { title: 'Keuangan', icon: Wallet, items: [{ id: 'rab', label: 'RAB Digital', icon: Calculator }] },
@@ -175,8 +176,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
         { title: 'Penilaian', icon: Award, items: [
             { id: 'nilai', label: 'Nilai & Penilaian', icon: Award },
             { id: 'jadwal-penilaian', label: 'Jadwal Penilaian', icon: Calendar },
-            { id: 'moderasi', label: 'Moderasi', icon: ShieldCheck },
-            { id: 'rekap-nilai', label: 'Rekap Nilai Akhir', icon: BarChart3 },
+            { id: 'moderasi', label: 'Siapa Menilai Siapa', icon: ShieldCheck },
+            { id: 'rekap-nilai', label: 'Rekap & Export Nilai', icon: BarChart3 },
         ]},
         { title: 'Presensi', icon: ClipboardList, items: [
             { id: 'absensi', label: 'Presensi', icon: ClipboardList },

@@ -16,7 +16,7 @@ import {
 } from '../../core/sheetBackup';
 import { useToast } from '../common/Toast';
 import {
-  STAGES, normalizeUserRole,
+  STAGES, normalizeUserRole, getPredikat,
 } from '../../core/constants';
 import {
   AssessmentRecord, UserProfile, AttendanceRecord, AttendanceSession,
@@ -867,12 +867,58 @@ export const GradeRecapModule: React.FC = () => {
         }),
       };
 
+      // Sheet 9: Siapa Menilai Siapa (Audit Relasi, Skor Indikator & Komentar)
+      const validAssessments = assessments.filter(a => !isGroupPerformanceAssessment(a));
+      const sheetSiapaMenilaiSiapa = {
+        name: 'Siapa Menilai Siapa',
+        headers: [
+          'No',
+          'Nama Penilai',
+          'Peran Penilai',
+          'Kategori Hubungan',
+          'Siswa Dinilai',
+          'Peran Siswa',
+          'Divisi Siswa',
+          'Tahap',
+          'Skor Akhir (0-100)',
+          'Predikat',
+          'Rincian Skor Indikator',
+          'Komentar / Catatan',
+          'Waktu Penilaian',
+        ],
+        rows: validAssessments.map((a, i) => {
+          const student = users.find(u => u.uid === a.studentId);
+          const pred = getPredikat(a.totalScore);
+          const cat = CATEGORY_LABEL[((a as any).assessorCategory as AssessorCategory) || 'REKAN'];
+          const scoresDetail = a.scores
+            ? Object.entries(a.scores)
+                .map(([k, v]) => `${k}: ${v}`)
+                .join(', ')
+            : '-';
+          return [
+            i + 1,
+            a.assessorName || '-',
+            a.assessorRole || '-',
+            cat,
+            student?.displayName || a.studentName || '-',
+            student?.role || a.studentRole || '-',
+            student?.divisionName || a.studentDivision || '-',
+            STAGE_LABEL[a.stage as ProductionStage] || a.stage,
+            a.totalScore ?? '-',
+            pred.predikat,
+            scoresDetail,
+            a.comment || '-',
+            a.createdAt ? new Date(a.createdAt).toLocaleString('id-ID') : '-',
+          ];
+        }),
+      };
+
       exportMultiSheetXLSX(
         `Rekap_Nilai_${activeClass?.name || 'Kelas'}_${new Date().toISOString().slice(0, 10)}.xlsx`,
-        [sheetRingkasan, sheetNilaiAkhir, sheetKontribusi, sheetKategori, sheetKehadiran, sheetTugas, sheetKomentar, sheetDivisi]
+        [sheetRingkasan, sheetNilaiAkhir, sheetKontribusi, sheetKategori, sheetKehadiran, sheetTugas, sheetSiapaMenilaiSiapa, sheetKomentar, sheetDivisi]
       );
 
-      showToast(`✅ Rekap lengkap 8 sheet (urut abjad A–Z) berhasil di-export!`, 'success');
+      showToast(`✅ Rekap lengkap 9 sheet (termasuk audit siapa menilai siapa) berhasil di-export!`, 'success');
     } catch (err: any) {
       showToast('Gagal export: ' + (err?.message || 'Unknown'), 'error');
       console.error(err);
