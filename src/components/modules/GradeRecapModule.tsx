@@ -4,6 +4,7 @@ import {
   TrendingUp, AlertTriangle, RefreshCw, CheckCircle, XCircle,
   Clock, Star, ChevronDown, ChevronRight, FileSpreadsheet, Target,
   Layers, Calendar, Info, Sigma, Eye, User as UserIcon, Link2, Upload, CloudDownload, Settings, School, Sparkles,
+  Image as ImageIcon, ArrowRight, MessageSquare,
 } from 'lucide-react';
 import { doc, onSnapshot } from 'firebase/firestore';
 import { db } from '../../core/firebase';
@@ -16,7 +17,7 @@ import {
 } from '../../core/sheetBackup';
 import { useToast } from '../common/Toast';
 import {
-  STAGES, normalizeUserRole, getPredikat,
+  STAGES, normalizeUserRole, getPredikat, INDICATORS,
 } from '../../core/constants';
 import {
   AssessmentRecord, UserProfile, AttendanceRecord, AttendanceSession,
@@ -28,6 +29,7 @@ import {
   subscribeDeadlineSubmissionsByClass,
 } from '../../services/firestoreService';
 import { exportMultiSheetXLSX } from '../../utils/exportXLSX';
+import { exportStudentGradeDetailPNG, exportWhoAssessesWhomPNG } from '../../utils/exportGradeImage';
 import {
   computeStudentAccumulation,
   extractGroupPerformanceScore,
@@ -195,6 +197,13 @@ export const GradeRecapModule: React.FC = () => {
   const [filterPredikat, setFilterPredikat] = useState<string>('ALL');
   const [sortBy, setSortBy] = useState<'name_asc' | 'score_desc'>('name_asc');
   const [expandedStudentId, setExpandedStudentId] = useState<string | null>(null);
+
+  // Tab internal khusus Guru/Staff: Rekap Nilai vs Siapa Menilai Siapa (tanpa baca ulang Firestore)
+  const [recapTab, setRecapTab] = useState<'rekap' | 'siapa_menilai_siapa'>('rekap');
+  const [whoSearch, setWhoSearch] = useState('');
+  const [whoStageFilter, setWhoStageFilter] = useState<string>('ALL');
+  const [whoCategoryFilter, setWhoCategoryFilter] = useState<string>('ALL');
+  const [whoStudentFilter, setWhoStudentFilter] = useState<string>('ALL');
 
   // ✅ Status & konfigurasi Apps Script (Google Sheet)
   const [sheetUrlInput, setSheetUrlInput] = useState<string>(() => getSheetBackupUrl());
@@ -950,6 +959,43 @@ export const GradeRecapModule: React.FC = () => {
     window.print();
   };
 
+  // ✅ Simpan detail nilai & siapa yang menilai ke gambar PNG (100% lokal di memori, 0 kuota Firestore)
+  const handleSaveStudentImage = (r: StudentRecap) => {
+    try {
+      const individualAssessments = assessments.filter(a => !isGroupPerformanceAssessment(a));
+      const file = exportStudentGradeDetailPNG({
+        className: activeClass?.name || 'Kelas',
+        academicYear: activeClass?.academicYear || '2025/2026',
+        student: r.user,
+        accumulatedScore: r.accumulatedScore,
+        predikat: r.finalPredikat,
+        totalWeightFilled: r.totalWeightFilled,
+        groupPerformanceScore: r.groupPerformanceScore,
+        groupPerformanceContribution: r.groupPerformanceContribution,
+        groupPerformanceComment: groupPerformanceData.comment,
+        weights: accumulationWeights,
+        perStage: r.perStage,
+        assessments: individualAssessments,
+      });
+      showToast(`📸 Gambar bukti rincian nilai ${r.user.displayName} disimpan (${file})!`, 'success');
+    } catch (err: any) {
+      showToast('Gagal membuat gambar bukti: ' + (err?.message || 'Unknown'), 'error');
+    }
+  };
+
+  const handleSaveWhoImage = (list: AssessmentRecord[], filterLabel: string) => {
+    try {
+      const file = exportWhoAssessesWhomPNG({
+        className: activeClass?.name || 'Kelas',
+        filterLabel,
+        assessments: list,
+      });
+      showToast(`📸 Gambar daftar siapa menilai siapa disimpan (${file})!`, 'success');
+    } catch (err: any) {
+      showToast('Gagal membuat gambar: ' + (err?.message || 'Unknown'), 'error');
+    }
+  };
+
   const sheetMatchedRosterCount = useMemo(() => {
     if (!activeClass || users.length === 0) return 0;
     return (sheetRows as any[]).filter(r => {
@@ -1345,8 +1391,43 @@ export const GradeRecapModule: React.FC = () => {
         </div>
       </div>
 
-      {/* STATISTIK KELAS — hanya untuk STAFF */}
+      {/* SWITCH TAB KHUSUS GURU / STAFF — REKAP NILAI vs SIAPA MENILAI SIAPA */}
       {!isStudent && (
+        <div className="flex items-center justify-between gap-3 flex-wrap print:hidden">
+          <div className="inline-flex items-center gap-1.5 p-1.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xs">
+            <button
+              type="button"
+              onClick={() => setRecapTab('rekap')}
+              className={`px-4 py-2 rounded-xl text-xs font-extrabold transition flex items-center gap-2 ${
+                recapTab === 'rekap'
+                  ? 'bg-indigo-600 text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <BarChart3 className="w-4 h-4" />
+              Rekap Nilai &amp; Rincian Siswa ({recapData.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setRecapTab('siapa_menilai_siapa')}
+              className={`px-4 py-2 rounded-xl text-xs font-extrabold transition flex items-center gap-2 ${
+                recapTab === 'siapa_menilai_siapa'
+                  ? 'bg-amber-500 text-slate-950 shadow-sm'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <Users className="w-4 h-4" />
+              Siapa Menilai Siapa ({assessments.filter(a => !isGroupPerformanceAssessment(a)).length})
+            </button>
+          </div>
+          <span className="text-[11px] text-slate-500 dark:text-slate-400">
+            💡 Klik baris siswa atau buka tab <strong>Siapa Menilai Siapa</strong> &amp; unduh bukti <strong>PNG</strong> tanpa tambahan kuota Firebase
+          </span>
+        </div>
+      )}
+
+      {/* STATISTIK KELAS — hanya untuk STAFF & tab rekap */}
+      {!isStudent && recapTab === 'rekap' && (
         <>
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 print:hidden">
             <div className="p-4 rounded-2xl bg-gradient-to-br from-indigo-500 to-indigo-700 text-white shadow-md">
@@ -1416,8 +1497,8 @@ export const GradeRecapModule: React.FC = () => {
         </div>
       )}
 
-      {/* FILTER BAR — hanya untuk STAFF */}
-      {!isStudent && (
+      {/* FILTER BAR — hanya untuk STAFF & tab rekap */}
+      {!isStudent && recapTab === 'rekap' && (
         <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-sm flex flex-col md:flex-row gap-3 print:hidden">
           <div className="relative flex-1">
             <Search className="w-4 h-4 absolute left-3.5 top-3 text-slate-400" />
@@ -1448,14 +1529,194 @@ export const GradeRecapModule: React.FC = () => {
         </div>
       )}
 
-      {!isStudent && (
+      {!isStudent && recapTab === 'rekap' && (
         <div className="text-xs text-slate-500 dark:text-slate-400 px-1 print:hidden">
           Menampilkan <strong>{filteredRecap.length}</strong> dari {recapData.length} siswa
         </div>
       )}
 
+      {/* TAB SIAPA MENILAI SIAPA (GURU / STAFF — MENGGUNAKAN DATA MEMORI, 0 KUOTA FIREBASE) */}
+      {!isStudent && recapTab === 'siapa_menilai_siapa' && (() => {
+        const rawWhoList = assessments.filter(a => !isGroupPerformanceAssessment(a));
+        const filteredWho = rawWhoList
+          .filter(a => {
+            if (whoStageFilter !== 'ALL' && a.stage !== whoStageFilter) return false;
+            const cat = ((a as any).assessorCategory || 'REKAN') as string;
+            if (whoCategoryFilter !== 'ALL' && cat !== whoCategoryFilter) return false;
+            if (whoStudentFilter !== 'ALL' && a.studentId !== whoStudentFilter) return false;
+            if (whoSearch.trim()) {
+              const q = whoSearch.toLowerCase();
+              return (
+                (a.assessorName || '').toLowerCase().includes(q) ||
+                (a.assessorRole || '').toLowerCase().includes(q) ||
+                (a.studentName || '').toLowerCase().includes(q) ||
+                (a.studentRole || '').toLowerCase().includes(q) ||
+                (a.comment || '').toLowerCase().includes(q)
+              );
+            }
+            return true;
+          })
+          .sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+
+        const selectedStudentObj = users.find(u => u.uid === whoStudentFilter);
+        const filterSummary = [
+          whoStageFilter === 'ALL' ? 'Semua Tahap' : STAGE_LABEL[whoStageFilter as ProductionStage] || whoStageFilter,
+          whoCategoryFilter === 'ALL' ? 'Semua Kategori' : CATEGORY_LABEL[whoCategoryFilter as AssessorCategory] || whoCategoryFilter,
+          selectedStudentObj ? `Siswa: ${selectedStudentObj.displayName}` : 'Semua Siswa',
+        ].join(' • ');
+
+        return (
+          <div className="space-y-4 print:hidden">
+            {/* Filter & Tombol Simpan Gambar */}
+            <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-sm space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
+                    <Users className="w-4 h-4 text-indigo-600" />
+                    Transparansi Siapa Menilai Siapa — {activeClass.name}
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Menampilkan relasi penilai, skor per indikator, dan catatan langsung dari data rekap aktif (0 bacaan Firestore tambahan).
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleSaveWhoImage(filteredWho, filterSummary)}
+                  disabled={filteredWho.length === 0}
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-2 shadow-sm disabled:opacity-50 shrink-0"
+                >
+                  <ImageIcon className="w-4 h-4" />
+                  Simpan Gambar Bukti (PNG)
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-slate-400" />
+                  <input
+                    type="text"
+                    placeholder="Cari nama penilai / siswa / komentar..."
+                    value={whoSearch}
+                    onChange={e => setWhoSearch(e.target.value)}
+                    className="w-full pl-8 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-white"
+                  />
+                </div>
+                <select
+                  value={whoStudentFilter}
+                  onChange={e => setWhoStudentFilter(e.target.value)}
+                  className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-white"
+                >
+                  <option value="ALL">Semua Siswa Dinilai ({users.length})</option>
+                  {users.map(u => (
+                    <option key={u.uid} value={u.uid}>{u.displayName} ({u.role})</option>
+                  ))}
+                </select>
+                <select
+                  value={whoStageFilter}
+                  onChange={e => setWhoStageFilter(e.target.value)}
+                  className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-white"
+                >
+                  <option value="ALL">Semua Tahap</option>
+                  {STAGES.map(s => (
+                    <option key={s.id} value={s.id}>{STAGE_LABEL[s.id]}</option>
+                  ))}
+                </select>
+                <select
+                  value={whoCategoryFilter}
+                  onChange={e => setWhoCategoryFilter(e.target.value)}
+                  className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-white"
+                >
+                  <option value="ALL">Semua Kategori Penilai</option>
+                  <option value="GURU">Guru Pengampu</option>
+                  <option value="ATASAN">Koordinator</option>
+                  <option value="REKAN">Rekan Kerja</option>
+                  <option value="BAWAHAN">Anggota Tim</option>
+                </select>
+              </div>
+            </div>
+
+            {filteredWho.length === 0 ? (
+              <div className="p-10 text-center bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-700">
+                <Users className="w-10 h-10 mx-auto text-slate-300 mb-2" />
+                <p className="text-xs font-bold text-slate-600 dark:text-slate-300">Tidak ada riwayat penilaian sesuai filter.</p>
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {filteredWho.map(a => {
+                  const pred = getPredikat(a.totalScore);
+                  const cat = ((a as any).assessorCategory || 'REKAN') as AssessorCategory;
+                  const student = users.find(u => u.uid === a.studentId);
+                  const targetRole = normalizeUserRole(student?.role || a.studentRole);
+                  const inds = INDICATORS[a.stage]?.[targetRole] || [];
+
+                  return (
+                    <div
+                      key={a.id}
+                      className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xs space-y-2.5"
+                    >
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div className="flex items-center flex-wrap gap-1.5 text-xs">
+                          <span className="font-black text-slate-900 dark:text-white">{a.assessorName || '-'}</span>
+                          <span className="text-[10px] text-slate-500">({a.assessorRole || '-'})</span>
+                          <ArrowRight className="w-3.5 h-3.5 text-indigo-600 mx-0.5" />
+                          <span className="font-black text-indigo-700 dark:text-indigo-300">
+                            {student?.displayName || a.studentName || '-'}
+                          </span>
+                          <span className="text-[10px] text-slate-500">
+                            ({student?.role || a.studentRole || '-'}{(student?.divisionName || a.studentDivision) ? ` • ${student?.divisionName || a.studentDivision}` : ''})
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+                            {CATEGORY_LABEL[cat] || cat}
+                          </span>
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-500/30">
+                            {STAGE_LABEL[a.stage as ProductionStage] || a.stage}
+                          </span>
+                          <span className={`text-[10px] font-black px-2 py-0.5 rounded-md border ${pred.color}`}>
+                            {a.totalScore} ({pred.predikat})
+                          </span>
+                        </div>
+                      </div>
+
+                      {a.scores && Object.keys(a.scores).length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {Object.entries(a.scores).map(([indId, val]) => {
+                            const indObj = inds.find(x => x.id === indId);
+                            return (
+                              <span
+                                key={indId}
+                                className="text-[10px] px-2 py-0.5 rounded-md bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
+                              >
+                                {indObj ? indObj.text : indId}: <strong className="text-slate-900 dark:text-white">{val}/4</strong>
+                              </span>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      <div className="flex items-center justify-between gap-2 flex-wrap pt-1 border-t border-slate-100 dark:border-slate-800">
+                        <p className="text-[11px] text-slate-600 dark:text-slate-300 italic flex items-center gap-1.5">
+                          <MessageSquare className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                          {a.comment && a.comment.trim() ? `"${a.comment}"` : 'Tidak ada komentar tambahan.'}
+                        </p>
+                        {a.createdAt && (
+                          <span className="text-[10px] text-slate-400 font-mono">
+                            {new Date(a.createdAt).toLocaleString('id-ID')}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        );
+      })()}
+
       {/* TABEL UTAMA */}
-      {loading ? (
+      {(isStudent || recapTab === 'rekap') && (loading ? (
         <div className="p-12 text-center bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-700">
           <RefreshCw className="w-8 h-8 mx-auto mb-2 animate-spin text-slate-300" />
           <p className="text-xs text-slate-400">Memuat data rekap...</p>
@@ -1506,7 +1767,7 @@ export const GradeRecapModule: React.FC = () => {
                     <div className="text-[9px] font-normal mt-0.5 text-indigo-600 dark:text-indigo-400">(Σ 100%)</div>
                   </th>
                   <th className="py-3 px-3 text-center">Predikat</th>
-                  <th className="py-3 px-3 text-center w-12 print:hidden">Aksi</th>
+                  <th className="py-3 px-3 text-center w-24 print:hidden">Aksi</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-700">
@@ -1582,10 +1843,23 @@ export const GradeRecapModule: React.FC = () => {
                           )}
                         </td>
                         <td className="py-3 px-3 text-center print:hidden">
-                          <button onClick={() => setExpandedStudentId(isExpanded ? null : r.user.uid)}
-                            className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition">
-                            {isExpanded ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
-                          </button>
+                          <div className="flex items-center justify-center gap-1">
+                            {!isStudent && (
+                              <button
+                                type="button"
+                                onClick={() => handleSaveStudentImage(r)}
+                                className="p-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-500/25 transition"
+                                title={`Simpan gambar bukti rincian nilai & penilai untuk ${r.user.displayName} (PNG)`}
+                              >
+                                <ImageIcon className="w-4 h-4" />
+                              </button>
+                            )}
+                            <button onClick={() => setExpandedStudentId(isExpanded ? null : r.user.uid)}
+                              className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition"
+                              title="Lihat detail nilai & siapa penilainya">
+                              {isExpanded ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+                            </button>
+                          </div>
                         </td>
                       </tr>
 
@@ -1593,6 +1867,26 @@ export const GradeRecapModule: React.FC = () => {
                         <tr className="bg-slate-50/60 dark:bg-slate-800/40 print:bg-transparent">
                           <td colSpan={11} className="p-4">
                             <div className="space-y-4">
+                              {/* BAR AKSI BUKTI GAMBAR & INFO */}
+                              <div className="p-3 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3 print:hidden">
+                                <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                                  <span className="font-extrabold text-slate-900 dark:text-white">
+                                    Rincian Transparansi Nilai — {r.user.displayName}
+                                  </span>
+                                  <span className="block text-[10px] text-slate-400">
+                                    Berisi rekap komponen, daftar penilai per tahap, skor indikator, dan komentar (disimpan langsung sebagai gambar tanpa kuota Firestore).
+                                  </span>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => handleSaveStudentImage(r)}
+                                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-2 shadow-sm transition shrink-0"
+                                >
+                                  <ImageIcon className="w-4 h-4" />
+                                  Simpan Gambar Bukti (PNG)
+                                </button>
+                              </div>
+
                               <AccumulationBreakdownCard
                                 summary={r.summary}
                                 studentName={r.user.displayName}
@@ -1604,9 +1898,15 @@ export const GradeRecapModule: React.FC = () => {
                               {STAGES.map(s => {
                                 const d = r.perStage[s.id];
                                 const pct = accumulationWeights[s.id];
+                                const stageAssessors = assessments
+                                  .filter(a => !isGroupPerformanceAssessment(a) && a.studentId === r.user.uid && a.stage === s.id)
+                                  .sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+                                const targetRole = normalizeUserRole(r.user.role);
+                                const stageInds = INDICATORS[s.id]?.[targetRole] || [];
+
                                 return (
-                                  <div key={s.id} className="p-3 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 print:border-slate-300">
-                                    <div className="flex items-center justify-between mb-2 flex-wrap gap-2">
+                                  <div key={s.id} className="p-3 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 print:border-slate-300 space-y-3">
+                                    <div className="flex items-center justify-between flex-wrap gap-2">
                                       <span className="text-xs font-black text-slate-800 dark:text-white">
                                         📌 {STAGE_LABEL[s.id]}
                                         <span className="text-[10px] font-normal text-slate-400 ml-1">(Bobot {pct}%)</span>
@@ -1646,6 +1946,65 @@ export const GradeRecapModule: React.FC = () => {
                                       </div>
                                     </div>
 
+                                    {/* RINCIAN SIAPA YANG MENILAI (KHUSUS GURU / STAFF) */}
+                                    {!isStudent && stageAssessors.length > 0 && (
+                                      <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2">
+                                        <p className="text-[11px] font-extrabold text-indigo-700 dark:text-indigo-300 flex items-center gap-1.5">
+                                          <Users className="w-3.5 h-3.5" />
+                                          Siapa yang Menilai ({stageAssessors.length} penilai):
+                                        </p>
+                                        <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                                          {stageAssessors.map(a => {
+                                            const pred = getPredikat(a.totalScore);
+                                            const cat = ((a as any).assessorCategory || 'REKAN') as AssessorCategory;
+                                            return (
+                                              <div
+                                                key={a.id}
+                                                className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 space-y-1.5"
+                                              >
+                                                <div className="flex items-start justify-between gap-2">
+                                                  <div className="min-w-0">
+                                                    <p className="text-[11px] font-black text-slate-900 dark:text-white truncate">
+                                                      {a.assessorName || 'Penilai'}
+                                                    </p>
+                                                    <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                                                      {a.assessorRole || '-'} • {CATEGORY_LABEL[cat] || cat}
+                                                    </p>
+                                                  </div>
+                                                  <span className={`text-[10px] font-black px-2 py-0.5 rounded-md border shrink-0 ${pred.color}`}>
+                                                    {a.totalScore} ({pred.predikat})
+                                                  </span>
+                                                </div>
+
+                                                {a.scores && Object.keys(a.scores).length > 0 && (
+                                                  <div className="flex flex-wrap gap-1">
+                                                    {Object.entries(a.scores).map(([indId, val]) => {
+                                                      const indObj = stageInds.find(x => x.id === indId);
+                                                      return (
+                                                        <span
+                                                          key={indId}
+                                                          className="text-[9px] px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
+                                                          title={indObj?.text || indId}
+                                                        >
+                                                          {indObj ? indObj.text.slice(0, 26) + (indObj.text.length > 26 ? '…' : '') : indId}: <strong>{val}</strong>
+                                                        </span>
+                                                      );
+                                                    })}
+                                                  </div>
+                                                )}
+
+                                                {a.comment && a.comment.trim() && (
+                                                  <p className="text-[10px] text-slate-600 dark:text-slate-300 italic">
+                                                    &ldquo;{a.comment}&rdquo;
+                                                  </p>
+                                                )}
+                                              </div>
+                                            );
+                                          })}
+                                        </div>
+                                      </div>
+                                    )}
+
                                     {d.assessmentCount === 0 && (
                                       <p className="text-[10px] text-slate-400 italic mt-2">
                                         ⚠️ Belum ada penilaian 360° untuk tahap ini
@@ -1665,7 +2024,7 @@ export const GradeRecapModule: React.FC = () => {
             </table>
           </div>
         </div>
-      )}
+      ))}
 
       <div className="hidden print:block text-center text-[10px] text-slate-500 pt-4 border-t border-slate-300">
         SP-PPT — SMP Negeri 10 Samarinda • T.A. 2025/2026 •{' '}

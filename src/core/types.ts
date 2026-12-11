@@ -158,6 +158,14 @@ export interface AssessmentRecord {
   comment?: string;
   isFinal: boolean;
   version?: number;
+  teacherRevision?: {
+    revisedAt: string;
+    revisedBy: string;
+    revisedByUid?: string;
+    originalScore: number;
+    newScore: number;
+    reason: string;
+  };
   createdAt?: string;
   updatedAt?: string;
 }
