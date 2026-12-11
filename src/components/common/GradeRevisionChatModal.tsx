@@ -22,6 +22,7 @@ import {
   rejectGradeRevisionRequest,
   sendGradeRevisionMessage,
   subscribeGradeRevisionMessages,
+  fetchUsersByClass,
 } from '../../services/firestoreService';
 
 const BAD_WORDS = [
@@ -199,6 +200,24 @@ export const GradeRevisionChatModal: React.FC<GradeRevisionChatModalProps> = ({
     },
   };
 
+  const handleOpenWhatsAppGuru = async () => {
+    if (!request) return;
+    try {
+      const list = await fetchUsersByClass(request.classId);
+      const guru = list.find(u => ['Guru Pengampu', 'Guru Pembina', 'Admin', 'Super Admin'].includes(u.role) && u.phone);
+      if (!guru?.phone) {
+        showToast('Nomor WhatsApp Guru belum tersedia di sistem.', 'warning');
+        return;
+      }
+      let phoneClean = guru.phone.replace(/\D/g, '');
+      if (phoneClean.startsWith('0')) phoneClean = '62' + phoneClean.slice(1);
+      const msg = `Halo Bapak/Ibu Guru (${guru.displayName}), saya ${user?.displayName} (${user?.role}) telah mengusulkan revisi nilai untuk ${request.targetStudentName || request.studentName} pada Tahap ${request.stage} dari ${request.currentScore ?? '-'} menjadi ${request.proposedTotalScore ?? '-'}. Mohon konfirmasi dan persetujuannya. Terima kasih.`;
+      window.open(`https://wa.me/${phoneClean}?text=${encodeURIComponent(msg)}`, '_blank', 'noopener,noreferrer');
+    } catch {
+      showToast('Gagal membuka WhatsApp guru.', 'error');
+    }
+  };
+
   const st = request ? (statusMeta[request.status] || statusMeta.PENDING) : statusMeta.PENDING;
   const badWordCheck = checkRevisionBadWords(chatText);
 
@@ -240,6 +259,22 @@ export const GradeRevisionChatModal: React.FC<GradeRevisionChatModalProps> = ({
           </div>
         ) : (
           <>
+            {/* WhatsApp Guru Prompt for Student */}
+            {!canConfirm && request.status === 'PENDING' && (
+              <div className="px-4 py-3 bg-emerald-50 dark:bg-emerald-500/10 border-b border-emerald-200 dark:border-emerald-500/30 flex items-center justify-between gap-3 shrink-0">
+                <div className="text-xs text-emerald-900 dark:text-emerald-200">
+                  <p className="font-black">Minta Persetujuan ke WhatsApp Guru</p>
+                  <p className="text-[11px] opacity-90">Guru tidak menerima notifikasi aplikasi. Klik untuk kirim pesan ke WA Guru.</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleOpenWhatsAppGuru}
+                  className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs shrink-0"
+                >
+                  💬 WhatsApp Guru
+                </button>
+              </div>
+            )}
             {/* Ringkasan Pengajuan */}
             <div className="p-3.5 sm:p-4 bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-700 space-y-2 shrink-0">
               <div className="flex items-center justify-between gap-2 flex-wrap">

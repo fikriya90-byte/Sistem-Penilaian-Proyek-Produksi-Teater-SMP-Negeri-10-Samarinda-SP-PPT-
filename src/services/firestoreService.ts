@@ -1011,21 +1011,6 @@ export async function createGradeRevisionRequestWithChat(params: {
   await setDoc(reqRef, sanitizeData(reqData));
   await setDoc(msgRef, sanitizeData(msgData));
 
-  const targetDesc = params.requestType === 'EDIT_GIVEN'
-    ? `ubah nilai untuk ${params.targetStudentName || 'teman'} (${params.stage}) [Usulan Skor Baru: ${params.proposedTotalScore ?? '-'}]`
-    : `tinjau nilai tahap ${params.stage}`;
-
-  await notifyTeachers(params.classId, {
-    title: `Usulan Revisi Nilai — ${params.student.displayName}`,
-    message: `${params.student.displayName} (${params.student.role}) mengajukan revisi ${targetDesc}. Alasan: "${cleanReason.slice(0, 100)}"`,
-    category: 'Nilai',
-    link: 'notifikasi',
-    requestId: reqRef.id,
-    senderId: params.student.uid,
-    senderName: params.student.displayName,
-    actionType: 'GRADE_REVISION_REQUEST',
-  });
-
   return reqRef.id;
 }
 
@@ -1060,18 +1045,7 @@ export async function sendGradeRevisionMessage(params: {
     updatedAt: now,
   });
 
-  if (params.notifyTeachersFlag) {
-    await notifyTeachers(params.classId, {
-      title: `Chat Revisi Nilai — ${params.sender.displayName}`,
-      message: cleanText.slice(0, 180),
-      category: 'Nilai',
-      link: 'notifikasi',
-      requestId: params.requestId,
-      senderId: params.sender.uid,
-      senderName: params.sender.displayName,
-      actionType: 'GRADE_REVISION_REQUEST',
-    });
-  } else if (params.recipientUserIds && params.recipientUserIds.length > 0) {
+  if (params.recipientUserIds && params.recipientUserIds.length > 0) {
     await notifyUsers(params.recipientUserIds, {
       classId: params.classId,
       title: `Balasan Guru (Revisi Nilai) — ${params.sender.displayName}`,
