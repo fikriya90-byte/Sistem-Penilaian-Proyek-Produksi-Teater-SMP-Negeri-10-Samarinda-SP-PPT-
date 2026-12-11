@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Eye, EyeOff, Lock, LogIn, Mail, ShieldCheck, UserPlus, X, AlertCircle, Phone,
 } from 'lucide-react';
@@ -7,6 +7,13 @@ import { APP_CONFIG } from '../../core/constants';
 import { UserRole } from '../../core/types';
 import { useToast } from '../common/Toast';
 import { ForgotPasswordModal } from './ForgotPasswordModal';
+import {
+  saveInputDraft,
+  loadInputDraft,
+  clearInputDraft,
+  sanitizeClassCode,
+  sanitizePhoneNumber,
+} from '../../core/draftStore';
 
 type LoginTab = 'siswa' | 'guru' | 'admin';
 
@@ -75,6 +82,31 @@ export const LoginModal: React.FC = () => {
   const [regConfirmPassword, setRegConfirmPassword] = useState('');
   const [regRole, setRegRole] = useState<UserRole>('Pemeran');
   const [submitting, setSubmitting] = useState(false);
+
+  // Restore draft pendaftaran jika ada
+  useEffect(() => {
+    const draft = loadInputDraft<any>('register-student');
+    if (draft?.data) {
+      if (draft.data.regClassCode) setRegClassCode(draft.data.regClassCode);
+      if (draft.data.regName) setRegName(draft.data.regName);
+      if (draft.data.regEmail) setRegEmail(draft.data.regEmail);
+      if (draft.data.regPhone) setRegPhone(draft.data.regPhone);
+      if (draft.data.regRole) setRegRole(draft.data.regRole);
+    }
+  }, []);
+
+  // Simpan draft pendaftaran otomatis saat mengetik
+  useEffect(() => {
+    if (regClassCode || regName || regEmail || regPhone) {
+      saveInputDraft('register-student', {
+        regClassCode,
+        regName,
+        regEmail,
+        regPhone,
+        regRole,
+      });
+    }
+  }, [regClassCode, regName, regEmail, regPhone, regRole]);
 
   // Role mismatch
   const [roleMismatch, setRoleMismatch] = useState<{
@@ -181,6 +213,7 @@ export const LoginModal: React.FC = () => {
 
     if (result.success) {
       showToast(result.message, 'success');
+      clearInputDraft('register-student');
       setIsRegistering(false);
       // Clear form
       setRegClassCode('');
@@ -371,10 +404,17 @@ export const LoginModal: React.FC = () => {
                     <UserPlus className="w-4 h-4 text-amber-500" />
                     Registrasi Siswa Baru
                   </span>
-                  <button type="button" onClick={() => setIsRegistering(false)}
-                    className="text-xs font-semibold text-slate-500 hover:text-slate-800">
-                    Kembali ke Login
-                  </button>
+                  <div className="flex items-center gap-2">
+                    {(regName || regEmail || regClassCode) && (
+                      <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-semibold flex items-center gap-1">
+                        ✓ Draft tersimpan
+                      </span>
+                    )}
+                    <button type="button" onClick={() => setIsRegistering(false)}
+                      className="text-xs font-semibold text-slate-500 hover:text-slate-800">
+                      Kembali ke Login
+                    </button>
+                  </div>
                 </div>
 
                 <div>
@@ -382,8 +422,8 @@ export const LoginModal: React.FC = () => {
                     Kode Kelas Resmi <span className="text-rose-500">*</span>
                   </label>
                   <input type="text" required autoComplete="off" value={regClassCode}
-                    onChange={(e) => setRegClassCode(e.target.value)}
-                    placeholder="Ketik kode kelas dari guru Anda"
+                    onChange={(e) => setRegClassCode(sanitizeClassCode(e.target.value))}
+                    placeholder="Contoh: IX-PATWQ3P7 atau IXA-4927"
                     className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-800 uppercase" />
                   <p className="text-[10px] text-slate-400 mt-0.5">Dapatkan kode dari guru seni teater Anda.</p>
                 </div>
@@ -404,7 +444,7 @@ export const LoginModal: React.FC = () => {
                       Email <span className="text-rose-500">*</span>
                     </label>
                     <input type="email" required autoComplete="off" value={regEmail}
-                      onChange={(e) => setRegEmail(e.target.value)}
+                      onChange={(e) => setRegEmail(e.target.value.trim().toLowerCase())}
                       placeholder="Ketik email Anda"
                       className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-800" />
                   </div>
@@ -415,7 +455,7 @@ export const LoginModal: React.FC = () => {
                     <div className="relative">
                       <Phone className="w-3.5 h-3.5 absolute left-3 top-2.5 text-slate-400" />
                       <input type="tel" required autoComplete="off" value={regPhone}
-                        onChange={(e) => setRegPhone(e.target.value)}
+                        onChange={(e) => setRegPhone(sanitizePhoneNumber(e.target.value))}
                         placeholder="0812xxxxxxx"
                         className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-800" />
                     </div>

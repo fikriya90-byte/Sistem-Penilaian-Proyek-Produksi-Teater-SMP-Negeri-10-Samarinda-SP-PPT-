@@ -28,6 +28,11 @@ import {
   getAttendanceRoster,
   summarizeAttendance,
 } from '../../services/attendanceService';
+import {
+  saveInputDraft,
+  loadInputDraft,
+  clearInputDraft,
+} from '../../core/draftStore';
 
 // ================================================
 // KONFIG
@@ -141,15 +146,41 @@ export const AttendanceModule: React.FC = () => {
   // HANDLERS
   // ================================================
   const openCreate = () => {
-    setFormTitle('');
-    setFormDate(new Date().toISOString().slice(0, 10));
-    setFormActivityType('Latihan');
-    setFormStage('PELAKSANAAN');
-    setFormScope('SEMUA');
-    setFormDivision('');
-    setFormRole('');
+    const draft = activeClass ? loadInputDraft<any>('attendance-session-' + activeClass.id) : null;
+    if (draft?.data && draft.data.formTitle) {
+      setFormTitle(draft.data.formTitle);
+      setFormDate(draft.data.formDate || new Date().toISOString().slice(0, 10));
+      setFormActivityType(draft.data.formActivityType || 'Latihan');
+      setFormStage(draft.data.formStage || 'PELAKSANAAN');
+      setFormScope(draft.data.formScope || 'SEMUA');
+      setFormDivision(draft.data.formDivision || '');
+      setFormRole(draft.data.formRole || '');
+    } else {
+      setFormTitle('');
+      setFormDate(new Date().toISOString().slice(0, 10));
+      setFormActivityType('Latihan');
+      setFormStage('PELAKSANAAN');
+      setFormScope('SEMUA');
+      setFormDivision('');
+      setFormRole('');
+    }
     setIsCreateOpen(true);
   };
+
+  // Simpan draft sesi absensi saat mengetik
+  useEffect(() => {
+    if (isCreateOpen && activeClass && formTitle.trim()) {
+      saveInputDraft('attendance-session-' + activeClass.id, {
+        formTitle,
+        formDate,
+        formActivityType,
+        formStage,
+        formScope,
+        formDivision,
+        formRole,
+      });
+    }
+  }, [isCreateOpen, formTitle, formDate, formActivityType, formStage, formScope, formDivision, formRole, activeClass?.id]);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -180,12 +211,15 @@ export const AttendanceModule: React.FC = () => {
       return;
     }
 
+    const cleanDateObj = formDate ? new Date(formDate) : new Date();
+    const cleanDate = isNaN(cleanDateObj.getTime()) ? new Date().toISOString().slice(0, 10) : formDate;
+
     setFormSubmitting(true);
     try {
       await createAttendanceSession({
         classId: activeClass.id,
         title: formTitle.trim(),
-        date: formDate,
+        date: cleanDate,
         activityType: formActivityType,
         stage: formStage,
         targetScope: formScope as any,
@@ -193,6 +227,8 @@ export const AttendanceModule: React.FC = () => {
         targetRole: formScope === 'PERAN' ? formRole : undefined,
         isOpen: true,
       } as any, { uid: user.uid, displayName: user.displayName, role: user.role });
+
+      clearInputDraft('attendance-session-' + activeClass.id);
 
       await recordAuditLog({
         userId: user.uid, userName: user.displayName, role: user.role,
@@ -203,7 +239,7 @@ export const AttendanceModule: React.FC = () => {
       showToast('Sesi presensi dibuat!', 'success');
       setIsCreateOpen(false);
     } catch (err: any) {
-      showToast('Gagal: ' + (err?.message || 'Unknown'), 'error');
+      showToast('Gagal membuat sesi: ' + (err?.message || 'Unknown'), 'error');
     } finally {
       setFormSubmitting(false);
     }

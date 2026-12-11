@@ -28,6 +28,12 @@ import {
 import { db } from '../../core/firebase';
 import { useToast } from '../common/Toast';
 import { exportMultiSheetXLSX } from '../../utils/exportXLSX';
+import {
+  saveInputDraft,
+  loadInputDraft,
+  clearInputDraft,
+  sanitizeNumberInRange,
+} from '../../core/draftStore';
 
 function isAssessmentOpen(sd: any, sid: ProductionStage, activeStage?: string | null) {
   const cfg = sd?.[sid] || {};
@@ -180,7 +186,31 @@ export const AssessmentModule: React.FC = () => {
     if (savedGroupPerformance.comment) {
       setPerfComment(savedGroupPerformance.comment);
     }
-  }, [savedGroupPerformance.score, savedGroupPerformance.comment, savedGroupPerformance.updatedAt]);
+
+    // Jika belum ada nilai tersimpan di server, coba pulihkan dari draft lokal jika ada
+    if (savedGroupPerformance.score === null && activeClass) {
+      const draft = loadInputDraft<any>('perf-rubric-' + activeClass.id);
+      if (draft?.data) {
+        if (draft.data.perfScoreInput) setPerfScoreInput(draft.data.perfScoreInput);
+        if (draft.data.perfRubric) setPerfRubric(draft.data.perfRubric);
+        if (draft.data.perfRubricMode) setPerfRubricMode(draft.data.perfRubricMode);
+        if (draft.data.perfComment) setPerfComment(draft.data.perfComment);
+      }
+    }
+  }, [savedGroupPerformance.score, savedGroupPerformance.comment, savedGroupPerformance.updatedAt, activeClass?.id]);
+
+  // Simpan draft lokal Nilai Pertunjukan saat guru mengedit
+  useEffect(() => {
+    if (!activeClass || !canManageAll) return;
+    if (perfScoreInput || Object.keys(perfRubric).length > 0 || perfComment) {
+      saveInputDraft('perf-rubric-' + activeClass.id, {
+        perfScoreInput,
+        perfRubric,
+        perfRubricMode,
+        perfComment,
+      });
+    }
+  }, [perfScoreInput, perfRubric, perfRubricMode, perfComment, activeClass?.id, canManageAll]);
 
   useEffect(() => {
     if (!user || !activeClass) return;
@@ -399,6 +429,7 @@ export const AssessmentModule: React.FC = () => {
         `✅ Nilai Pertunjukan (${rounded}) disimpan dan otomatis berlaku untuk seluruh siswa kelas ${activeClass.name}!`,
         'success'
       );
+      clearInputDraft('perf-rubric-' + activeClass.id);
     } catch (err: any) {
       showToast('Gagal menyimpan Nilai Pertunjukan: ' + (err?.message || 'Unknown'), 'error');
     } finally {

@@ -16,6 +16,12 @@ import {
 import { db } from '../../core/firebase';
 import { recordAuditLog, fetchUsersByClass } from '../../services/firestoreService';
 import { exportMultiSheetXLSX } from '../../utils/exportXLSX';
+import {
+  saveInputDraft,
+  loadInputDraft,
+  clearInputDraft,
+  sanitizeCurrencyInput,
+} from '../../core/draftStore';
 
 type PeriodType = 'WEEKLY' | 'BIWEEKLY' | 'TEN_DAYS' | 'MANUAL';
 type Category = 'DIVISI' | 'PERAN' | 'UMUM';
@@ -174,6 +180,50 @@ export const KasModule: React.FC = () => {
     return () => unsub();
   }, [activeClass]);
 
+  // Simpan draft transaksi buku kas saat bendahara mengetik
+  useEffect(() => {
+    if (isCashModalOpen && activeClass && (cashItemName || cashAmount > 0 || cashNotes)) {
+      saveInputDraft('cash-entry-' + activeClass.id, {
+        cashType,
+        cashCategory,
+        cashTarget,
+        cashItemName,
+        cashQty,
+        cashUnit,
+        cashAmount,
+        cashNotes,
+        cashDate,
+      });
+    }
+  }, [isCashModalOpen, cashItemName, cashAmount, cashQty, cashUnit, cashNotes, cashDate, cashType, cashCategory, cashTarget, activeClass?.id]);
+
+  // Load draft saat modal aktivasi kas dibuka
+  useEffect(() => {
+    if (!isActivating || !activeClass) return;
+    const draft = loadInputDraft<any>('kas-activation-' + activeClass.id);
+    if (draft?.data) {
+      if (draft.data.actTitle) setActTitle(draft.data.actTitle);
+      if (draft.data.actAmount) setActAmount(draft.data.actAmount);
+      if (draft.data.actPeriodType) setActPeriodType(draft.data.actPeriodType);
+      if (draft.data.actDeadline) setActDeadline(draft.data.actDeadline);
+      if (draft.data.actDesc) setActDesc(draft.data.actDesc);
+    }
+  }, [isActivating, activeClass?.id]);
+
+  // Simpan draft aktivasi kas
+  useEffect(() => {
+    if (!isActivating || !activeClass) return;
+    if (actTitle || actAmount || actDesc) {
+      saveInputDraft('kas-activation-' + activeClass.id, {
+        actTitle,
+        actAmount,
+        actPeriodType,
+        actDeadline,
+        actDesc,
+      });
+    }
+  }, [isActivating, actTitle, actAmount, actPeriodType, actDeadline, actDesc, activeClass?.id]);
+
   // ==========================================
   // AKTIVASI
   // ==========================================
@@ -200,6 +250,7 @@ export const KasModule: React.FC = () => {
       };
       await setDoc(newRef, newKas);
       await createNextPeriod(newKas, 1);
+      clearInputDraft('kas-activation-' + activeClass.id);
       await recordAuditLog({
         userId: user.uid, userName: user.displayName, role: user.role,
         action: 'CREATE', targetType: 'Kas', targetId: newRef.id,
@@ -454,12 +505,23 @@ export const KasModule: React.FC = () => {
       setCashType(type);
       setCashCategory('DIVISI');
       setCashTarget(DIVISION_LIST[0]);
-      setCashItemName('');
-      setCashQty(1);
-      setCashUnit('pcs');
-      setCashAmount(0);
-      setCashNotes('');
-      setCashDate(new Date().toISOString().slice(0, 10));
+      // Coba pulihkan draft jika ada
+      const draft = activeClass ? loadInputDraft<any>('cash-entry-' + activeClass.id) : null;
+      if (draft?.data && draft.data.cashItemName) {
+        setCashItemName(draft.data.cashItemName || '');
+        setCashQty(draft.data.cashQty || 1);
+        setCashUnit(draft.data.cashUnit || 'pcs');
+        setCashAmount(draft.data.cashAmount || 0);
+        setCashNotes(draft.data.cashNotes || '');
+        setCashDate(draft.data.cashDate || new Date().toISOString().slice(0, 10));
+      } else {
+        setCashItemName('');
+        setCashQty(1);
+        setCashUnit('pcs');
+        setCashAmount(0);
+        setCashNotes('');
+        setCashDate(new Date().toISOString().slice(0, 10));
+      }
     }
     setIsCashModalOpen(true);
   };
@@ -467,8 +529,14 @@ export const KasModule: React.FC = () => {
   const handleSaveCash = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user || !activeClass) return;
-    if (!cashItemName.trim() || cashAmount <= 0) {
-      showToast('Isi nama item dan nominal.', 'warning'); return;
+    const cleanAmount = sanitizeCurrencyInput(cashAmount);
+    const cleanQty = Math.max(1, Math.floor(cashQty || 1));
+    const cleanDateObj = cashDate ? new Date(cashDate) : new Date();
+    const cleanDateIso = isNaN(cleanDateObj.getTime()) ? new Date().toISOString() : cleanDateObj.toISOString();
+
+    if (!cashItemName.trim() || cleanAmount <= 0) {
+      showToast('Harap isi nama item dan nominal yang valid (lebih dari 0).', 'warning');
+      return;
     }
     setSubmitting(true);
     try {
@@ -478,23 +546,24 @@ export const KasModule: React.FC = () => {
         type: cashType, category: cashCategory,
         targetName: cashCategory === 'UMUM' ? 'Umum' : cashTarget,
         itemName: cashItemName.trim(),
-        qty: cashQty, unit: cashUnit.trim(),
-        amount: cashAmount,
+        qty: cleanQty, unit: (cashUnit || 'pcs').trim(),
+        amount: cleanAmount,
         notes: cashNotes.trim(),
-        date: new Date(cashDate).toISOString(),
+        date: cleanDateIso,
         createdBy: user.uid, creatorName: user.displayName,
         createdAt: editingCash?.createdAt || new Date().toISOString(),
       };
       await setDoc(doc(db, 'cashEntries', id), data, { merge: true });
+      clearInputDraft('cash-entry-' + activeClass.id);
       await recordAuditLog({
         userId: user.uid, userName: user.displayName, role: user.role,
         action: editingCash ? 'UPDATE' : 'CREATE',
         targetType: 'CashEntry', targetId: id,
-        details: `${cashType === 'INCOME' ? 'Pemasukan' : 'Pengeluaran'}: ${cashItemName} (Rp ${cashAmount.toLocaleString('id-ID')})`,
+        details: `${cashType === 'INCOME' ? 'Pemasukan' : 'Pengeluaran'}: ${cashItemName} (Rp ${cleanAmount.toLocaleString('id-ID')})`,
       });
-      showToast(`${cashType === 'INCOME' ? 'Pemasukan' : 'Pengeluaran'} disimpan.`, 'success');
+      showToast(`${cashType === 'INCOME' ? 'Pemasukan' : 'Pengeluaran'} berhasil disimpan.`, 'success');
       setIsCashModalOpen(false);
-    } catch (err: any) { showToast('Gagal: ' + err.message, 'error'); }
+    } catch (err: any) { showToast('Gagal menyimpan: ' + err.message, 'error'); }
     finally { setSubmitting(false); }
   };
 

@@ -8,6 +8,7 @@ import { useAuth } from '../../core/authContext';
 import { useToast } from '../common/Toast';
 import { recordAuditLog } from '../../services/firestoreService';
 import { FINAL_WEIGHTS } from '../../services/autoScoreService';
+import { saveInputDraft, loadInputDraft, clearInputDraft, sanitizeNumberInRange } from '../../core/draftStore';
 
 export const TeacherPerformanceModule: React.FC = () => {
   const { user, activeClass, isGuruPengampu, isAdminRole } = useAuth();
@@ -26,14 +27,32 @@ export const TeacherPerformanceModule: React.FC = () => {
     const ref = doc(db, 'classes', activeClass.id, 'config', 'stageManager');
     const unsub = qOnSnapshot(ref, (snap: any) => {
       const d = snap.exists() ? snap.data() : {};
-      setScore(d.overallPerformanceScore != null ? String(d.overallPerformanceScore) : '');
-      setComment(d.performanceComment || '');
+      if (d.overallPerformanceScore != null) {
+        setScore(String(d.overallPerformanceScore));
+      } else {
+        const draft = loadInputDraft<any>('teacher-perf-' + activeClass.id);
+        if (draft?.data?.score != null) setScore(String(draft.data.score));
+      }
+      if (d.performanceComment) {
+        setComment(d.performanceComment);
+      } else {
+        const draft = loadInputDraft<any>('teacher-perf-' + activeClass.id);
+        if (draft?.data?.comment) setComment(draft.data.comment);
+      }
       setSavedAt(d.performanceUpdatedAt || '');
       setSavedBy(d.performanceUpdatedBy || '');
       setLoaded(true);
     });
     return () => unsub();
   }, [activeClass]);
+
+  // Simpan draft lokal saat guru menginput
+  useEffect(() => {
+    if (!activeClass || !canEdit) return;
+    if (score || comment) {
+      saveInputDraft('teacher-perf-' + activeClass.id, { score, comment });
+    }
+  }, [score, comment, activeClass?.id, canEdit]);
 
   if (!activeClass) {
     return <div className="p-8 text-center text-slate-500">Pilih kelas terlebih dahulu.</div>;
@@ -76,6 +95,7 @@ export const TeacherPerformanceModule: React.FC = () => {
       });
       setSavedAt(now);
       setSavedBy(user.displayName);
+      if (activeClass) clearInputDraft('teacher-perf-' + activeClass.id);
       showToast('Nilai pertunjukan disimpan dan berlaku untuk semua siswa.', 'success');
     } catch (err: any) {
       showToast('Gagal menyimpan: ' + (err?.message || 'Unknown'), 'error');
@@ -119,7 +139,16 @@ export const TeacherPerformanceModule: React.FC = () => {
             step="0.5"
             value={score}
             disabled={!canEdit}
-            onChange={e => setScore(e.target.value)}
+            onChange={e => {
+              const raw = e.target.value;
+              if (raw === '') {
+                setScore('');
+                return;
+              }
+              const num = Number(raw.replace(',', '.'));
+              if (!Number.isFinite(num)) return;
+              setScore(String(sanitizeNumberInRange(num, 0, 100)));
+            }}
             className="w-full px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-lg font-black text-slate-900 dark:text-white disabled:opacity-60"
           />
           {score.trim() !== '' && !valid && (
