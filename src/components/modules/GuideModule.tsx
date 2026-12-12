@@ -242,7 +242,7 @@ export const GuideModule: React.FC = () => {
             </h4>
             <ul className="list-disc pl-5 space-y-1.5 leading-relaxed">
               <li><strong>Edit Per Indikator (Menu Penilaian 360):</strong> Buka tab penilaian individu, pilih tahap, lalu klik tombol <strong>Edit Nilai</strong> pada siswa yang ingin diperbarui skor indikatornya.</li>
-              <li><strong>Revisi Skor Langsung (Menu Rekap Nilai / Moderasi):</strong> Klik tombol <strong>Revisi Nilai</strong> pada kartu rincian penilaian atau klik sel pada matriks <em>Siapa Menilai Siapa</em>, masukkan nilai baru (0&ndash;100) beserta <strong>Alasan Revisi</strong>, lalu simpan.</li>
+              <li><strong>Revisi Skor Langsung (Menu Rekap Nilai / Moderasi):</strong> Klik tombol <strong>Revisi Nilai</strong> pada kartu rincian penilaian atau klik sel pada matriks <em>Relasi Penilaian 360°</em>, masukkan nilai baru (0&ndash;100) beserta <strong>Alasan Revisi</strong>, lalu simpan.</li>
               <li><strong>Setujui Pengajuan Siswa (Menu Notifikasi / Moderasi):</strong> Buka chat pengajuan dari siswa, lalu klik <strong>Setujui &amp; Buka Kunci Edit</strong> untuk mengizinkan siswa mengubah nilainya sendiri satu kali, atau klik <strong>Tolak</strong> disertai catatan.</li>
               <li>Setiap perubahan terekam otomatis di <strong>Log Revisi Versi</strong> dan <strong>Audit Log</strong> sehingga histori nilai asli tetap terjaga.</li>
             </ul>

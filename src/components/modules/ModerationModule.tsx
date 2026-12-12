@@ -290,9 +290,9 @@ export const ModerationModule: React.FC = () => {
 
   // EXPORT EXCEL LENGKAP: 2 Sheet (Daftar Siapa Menilai Siapa + Matriks Evaluasi)
   const handleExportAuditXLSX = () => {
-    // Sheet 1: Rincian Lengkap Siapa Menilai Siapa
+    // Sheet 1: Rincian Lengkap Relasi Penilaian 360°
     const sheetDaftar: XLSXSheet = {
-      name: 'Siapa Menilai Siapa',
+      name: 'Relasi Penilaian 360',
       headers: [
         'No',
         'Nama Penilai',
@@ -364,10 +364,10 @@ export const ModerationModule: React.FC = () => {
     };
 
     exportMultiSheetXLSX(
-      `Audit_Siapa_Menilai_Siapa_${activeClass?.name || 'Kelas'}_${new Date().toISOString().slice(0, 10)}.xlsx`,
+      `Audit_Relasi_Penilaian_360_${activeClass?.name || 'Kelas'}_${new Date().toISOString().slice(0, 10)}.xlsx`,
       [sheetDaftar, sheetMatriks]
     );
-    showToast('✅ Berhasil export audit Siapa Menilai Siapa (2 sheet Excel)!', 'success');
+    showToast('✅ Berhasil export audit Relasi Penilaian 360° (2 sheet Excel)!', 'success');
   };
 
   if (!isGuruPengampu && !isAdminRole) {
@@ -376,7 +376,7 @@ export const ModerationModule: React.FC = () => {
         <Shield className="w-12 h-12 mx-auto text-slate-300 mb-3" />
         <h3 className="text-sm font-extrabold text-slate-700 dark:text-slate-200">Akses Terbatas</h3>
         <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-          Hanya Guru Pengampu dan Administrator yang dapat mengakses audit Siapa Menilai Siapa.
+          Hanya Guru Pengampu dan Administrator yang dapat mengakses audit Relasi Penilaian 360°.
         </p>
       </div>
     );
@@ -413,7 +413,7 @@ export const ModerationModule: React.FC = () => {
               <span className="text-[11px] font-bold uppercase tracking-wider text-indigo-300 bg-indigo-500/20 px-2.5 py-0.5 rounded-full border border-indigo-500/30">
                 Audit &amp; Moderasi Penilaian
               </span>
-              <h2 className="text-xl font-black text-white mt-1">Riwayat Siapa Menilai Siapa</h2>
+              <h2 className="text-xl font-black text-white mt-1">Audit &amp; Relasi Penilaian 360°</h2>
               <p className="text-xs text-slate-300 mt-0.5">
                 Transparansi penuh relasi penilai, rincian skor 360°, dan revisi penilaian guru kelas {activeClass?.name || ''}
               </p>
@@ -424,7 +424,7 @@ export const ModerationModule: React.FC = () => {
               type="button"
               onClick={handleExportAuditXLSX}
               className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-2 shadow-md transition shrink-0"
-              title="Unduh seluruh data siapa menilai siapa dan matriks ke Excel"
+              title="Unduh seluruh data relasi penilaian 360° dan matriks ke Excel"
             >
               <FileSpreadsheet className="w-4 h-4" /> Export Excel Lengkap
             </button>
@@ -472,7 +472,7 @@ export const ModerationModule: React.FC = () => {
                   : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:border-indigo-400'
               }`}
             >
-              <Users className="w-3.5 h-3.5" /> Siapa Menilai Siapa ({assessments.length})
+              <Users className="w-3.5 h-3.5" /> Relasi Penilaian 360° ({assessments.length})
             </button>
             <button
               onClick={() => setActiveTab('anomali')}
@@ -784,7 +784,7 @@ export const ModerationModule: React.FC = () => {
           <div className="p-4 bg-slate-50 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 flex items-center justify-between">
             <div>
               <h3 className="text-xs font-black text-slate-900 dark:text-white uppercase tracking-wider">
-                Matriks Penilaian Antar Siswa (Siapa Menilai Siapa)
+                Matriks Evaluasi 360° Antar Kerabat Kerja
               </h3>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
                 Baris = Siswa Dinilai • Kolom = Penilai • Angka = Skor (Predikat). Klik sel untuk melihat/merevisi.
@@ -869,7 +869,7 @@ export const ModerationModule: React.FC = () => {
               <div>
                 <p className="text-xs font-bold text-indigo-900 dark:text-indigo-200">Mode Analisis Per Siswa</p>
                 <p className="text-[11px] text-indigo-700 dark:text-indigo-300">
-                  Lihat dua arah: siapa saja yang telah menilai siswa ini, dan siapa saja yang sudah dinilai olehnya.
+                  Lihat dua arah: daftar penilai yang mengevaluasi siswa ini, serta daftar rekan/anggota yang dievaluasi olehnya.
                 </p>
               </div>
             </div>
@@ -903,7 +903,7 @@ export const ModerationModule: React.FC = () => {
                       <h4 className="text-xs font-black text-slate-900 dark:text-white">
                         Penilaian yang Diterima ({assessmentsReceived.length})
                       </h4>
-                      <p className="text-[10px] text-slate-400">Siapa saja yang telah menilai {focusedStudent?.displayName || 'siswa ini'}</p>
+                      <p className="text-[10px] text-slate-400">Daftar penilai yang telah mengevaluasi {focusedStudent?.displayName || 'siswa ini'}</p>
                     </div>
                   </div>
                 </div>
@@ -949,7 +949,7 @@ export const ModerationModule: React.FC = () => {
                       <h4 className="text-xs font-black text-slate-900 dark:text-white">
                         Penilaian yang Diberikan ({assessmentsGiven.length})
                       </h4>
-                      <p className="text-[10px] text-slate-400">Siapa saja yang sudah dinilai oleh {focusedStudent?.displayName || 'siswa ini'}</p>
+                      <p className="text-[10px] text-slate-400">Daftar rekan/anggota yang telah dievaluasi oleh {focusedStudent?.displayName || 'siswa ini'}</p>
                     </div>
                   </div>
                 </div>

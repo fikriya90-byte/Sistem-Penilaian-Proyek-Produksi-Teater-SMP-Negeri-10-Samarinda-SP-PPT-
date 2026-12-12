@@ -175,8 +175,9 @@ export const GradeRecapModule: React.FC = () => {
   const { user, activeClass, classes, setActiveClass, isTeacher, isGuruPengampu, isAdminRole, isPimprod } = useAuth();
   const { showToast } = useToast();
 
-  // ✅ Staff bisa lihat semua, siswa hanya lihat diri sendiri
+  // ✅ Staff bisa lihat rekap kelas, tetapi rincian relasi penilai hanya untuk Guru/Admin (tidak untuk siswa termasuk Pimprod)
   const isStaff = isTeacher || isGuruPengampu || isAdminRole || isPimprod;
+  const canViewAssessmentRelations = isTeacher || isGuruPengampu || isAdminRole;
   const canConfigureSheet = isTeacher || isGuruPengampu || isAdminRole;
   const canReviseGrades = isTeacher || isGuruPengampu || isAdminRole;
   const isStudent = !isStaff;
@@ -885,10 +886,10 @@ export const GradeRecapModule: React.FC = () => {
         }),
       };
 
-      // Sheet 9: Siapa Menilai Siapa (Audit Relasi, Skor Indikator & Komentar)
+      // Sheet 9: Log Relasi Penilai (Audit Relasi, Skor Indikator & Komentar — khusus Guru/Admin)
       const validAssessments = assessments.filter(a => !isGroupPerformanceAssessment(a));
-      const sheetSiapaMenilaiSiapa = {
-        name: 'Siapa Menilai Siapa',
+      const sheetLogRelasi = {
+        name: 'Log Relasi Penilai',
         headers: [
           'No',
           'Nama Penilai',
@@ -937,12 +938,21 @@ export const GradeRecapModule: React.FC = () => {
         }),
       };
 
+      const exportSheets = canViewAssessmentRelations
+        ? [sheetRingkasan, sheetNilaiAkhir, sheetKontribusi, sheetKategori, sheetKehadiran, sheetTugas, sheetLogRelasi, sheetKomentar, sheetDivisi]
+        : [sheetRingkasan, sheetNilaiAkhir, sheetKontribusi, sheetKategori, sheetKehadiran, sheetTugas, sheetKomentar, sheetDivisi];
+
       exportMultiSheetXLSX(
         `Rekap_Nilai_${activeClass?.name || 'Kelas'}_${new Date().toISOString().slice(0, 10)}.xlsx`,
-        [sheetRingkasan, sheetNilaiAkhir, sheetKontribusi, sheetKategori, sheetKehadiran, sheetTugas, sheetSiapaMenilaiSiapa, sheetKomentar, sheetDivisi]
+        exportSheets
       );
 
-      showToast(`✅ Rekap lengkap 9 sheet (termasuk audit siapa menilai siapa) berhasil di-export!`, 'success');
+      showToast(
+        canViewAssessmentRelations
+          ? `✅ Rekap lengkap 9 sheet (termasuk log relasi penilai 360°) berhasil di-export!`
+          : `✅ Rekap nilai (${exportSheets.length} sheet) berhasil di-export!`,
+        'success'
+      );
     } catch (err: any) {
       showToast('Gagal export: ' + (err?.message || 'Unknown'), 'error');
       console.error(err);
@@ -1005,7 +1015,7 @@ export const GradeRecapModule: React.FC = () => {
         filterLabel,
         assessments: list,
       });
-      showToast(`📸 Gambar daftar siapa menilai siapa disimpan (${file})!`, 'success');
+      showToast(`📸 Gambar log relasi penilaian 360° disimpan (${file})!`, 'success');
     } catch (err: any) {
       showToast('Gagal membuat gambar: ' + (err?.message || 'Unknown'), 'error');
     }
@@ -1518,8 +1528,8 @@ export const GradeRecapModule: React.FC = () => {
         </div>
       </div>
 
-      {/* SWITCH TAB KHUSUS GURU / STAFF — REKAP NILAI vs SIAPA MENILAI SIAPA */}
-      {!isStudent && (
+      {/* SWITCH TAB KHUSUS GURU / ADMIN — REKAP NILAI vs LOG RELASI PENILAI */}
+      {canViewAssessmentRelations && (
         <div className="flex items-center justify-between gap-3 flex-wrap print:hidden">
           <div className="inline-flex items-center gap-1.5 p-1.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xs">
             <button
@@ -1544,11 +1554,11 @@ export const GradeRecapModule: React.FC = () => {
               }`}
             >
               <Users className="w-4 h-4" />
-              Siapa Menilai Siapa ({assessments.filter(a => !isGroupPerformanceAssessment(a)).length})
+              Log Relasi Penilai ({assessments.filter(a => !isGroupPerformanceAssessment(a)).length})
             </button>
           </div>
           <span className="text-[11px] text-slate-500 dark:text-slate-400">
-            💡 Klik baris siswa atau buka tab <strong>Siapa Menilai Siapa</strong> &amp; unduh bukti <strong>PNG</strong> tanpa tambahan kuota Firebase
+            💡 Klik baris siswa atau buka tab <strong>Log Relasi Penilai</strong> &amp; unduh bukti <strong>PNG</strong> tanpa tambahan kuota Firebase
           </span>
         </div>
       )}
@@ -1662,8 +1672,8 @@ export const GradeRecapModule: React.FC = () => {
         </div>
       )}
 
-      {/* TAB SIAPA MENILAI SIAPA (GURU / STAFF — MENGGUNAKAN DATA MEMORI, 0 KUOTA FIREBASE) */}
-      {!isStudent && recapTab === 'siapa_menilai_siapa' && (() => {
+      {/* TAB LOG RELASI PENILAI (KHUSUS GURU / ADMIN — MENGGUNAKAN DATA MEMORI, 0 KUOTA FIREBASE) */}
+      {canViewAssessmentRelations && recapTab === 'siapa_menilai_siapa' && (() => {
         const rawWhoList = assessments.filter(a => !isGroupPerformanceAssessment(a));
         const filteredWho = rawWhoList
           .filter(a => {
@@ -1700,7 +1710,7 @@ export const GradeRecapModule: React.FC = () => {
                 <div>
                   <h3 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
                     <Users className="w-4 h-4 text-indigo-600" />
-                    Transparansi Siapa Menilai Siapa — {activeClass.name}
+                    Audit Relasi Penilaian 360° — {activeClass.name}
                   </h3>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
                     Menampilkan relasi penilai, skor per indikator, dan catatan langsung dari data rekap aktif (0 bacaan Firestore tambahan).
@@ -2005,7 +2015,7 @@ export const GradeRecapModule: React.FC = () => {
                             )}
                             <button onClick={() => setExpandedStudentId(isExpanded ? null : r.user.uid)}
                               className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition"
-                              title="Lihat detail nilai & siapa penilainya">
+                              title="Lihat detail nilai & daftar penilai">
                               {isExpanded ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
                             </button>
                           </div>
@@ -2095,12 +2105,12 @@ export const GradeRecapModule: React.FC = () => {
                                       </div>
                                     </div>
 
-                                    {/* RINCIAN SIAPA YANG MENILAI (KHUSUS GURU / STAFF) */}
-                                    {!isStudent && stageAssessors.length > 0 && (
+                                    {/* RINCIAN DAFTAR PENILAI (KHUSUS GURU / ADMIN) */}
+                                    {canViewAssessmentRelations && stageAssessors.length > 0 && (
                                       <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2">
                                         <p className="text-[11px] font-extrabold text-indigo-700 dark:text-indigo-300 flex items-center gap-1.5">
                                           <Users className="w-3.5 h-3.5" />
-                                          Siapa yang Menilai ({stageAssessors.length} penilai):
+                                          Daftar Penilai ({stageAssessors.length} penilai):
                                         </p>
                                         <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
                                           {stageAssessors.map(a => {

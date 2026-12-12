@@ -465,10 +465,10 @@ export function exportStudentGradeDetailPNG(params: StudentDetailImageParams): s
 
   y += gpSectionH + 28;
 
-  // Section Heading: Siapa yang Menilai
+  // Section Heading: Rincian Penilai
   ctx.fillStyle = '#0F172A';
   ctx.font = '800 22px system-ui, -apple-system, Segoe UI, Roboto, sans-serif';
-  ctx.fillText('RINCIAN SIAPA YANG MENILAI (BUKTI PENILAIAN 360° PER TAHAP)', PAD, y + 28);
+  ctx.fillText('RINCIAN PENILAI (BUKTI PENILAIAN 360° PER TAHAP)', PAD, y + 28);
   y += 52;
 
   // Render Each Stage & Its Assessors
@@ -661,7 +661,7 @@ export function exportWhoAssessesWhomPNG(params: WhoAssessesWhomImageParams): st
 
   ctx.fillStyle = '#FFFFFF';
   ctx.font = '800 30px system-ui, -apple-system, Segoe UI, Roboto, sans-serif';
-  ctx.fillText(`DAFTAR SIAPA MENILAI SIAPA — ${className}`, PAD, 84);
+  ctx.fillText(`LOG RELASI PENILAIAN 360° — ${className}`, PAD, 84);
 
   ctx.fillStyle = '#CBD5E1';
   ctx.font = '500 17px system-ui, -apple-system, Segoe UI, Roboto, sans-serif';
@@ -747,7 +747,7 @@ export function exportWhoAssessesWhomPNG(params: WhoAssessesWhomImageParams): st
   ctx.textAlign = 'left';
 
   const safeClass = className.replace(/[^a-zA-Z0-9_-]/g, '_');
-  const filename = `Bukti_Siapa_Menilai_Siapa_${safeClass}_${new Date().toISOString().slice(0, 10)}.png`;
+  const filename = `Bukti_Relasi_Penilaian_360_${safeClass}_${new Date().toISOString().slice(0, 10)}.png`;
   downloadCanvasAsPNG(canvas, filename);
   return filename;
 }

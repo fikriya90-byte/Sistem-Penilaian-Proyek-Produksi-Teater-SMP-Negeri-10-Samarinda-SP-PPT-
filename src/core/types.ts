@@ -278,7 +278,7 @@ export interface StudentComplaint {
   isAnonymous: boolean;
   title: string;
   description: string;
-  category: 'Akademik' | 'Teknis' | 'Sosial' | 'Keamanan' | 'Bullying' | 'Pelecehan' | 'Lainnya';
+  category: 'Akademik' | 'Teknis' | 'Sosial' | 'Keamanan' | 'Bullying' | 'Pelecehan' | 'Lainnya' | 'Revisi Nilai';
   status: 'OPEN' | 'IN_PROGRESS' | 'RESOLVED' | 'CLOSED';
   teacherResponse?: string;
   respondedBy?: string;
@@ -396,6 +396,8 @@ export interface GradeRevisionRequest {
   completedAt?: string;
   createdAt: string;
   updatedAt?: string;
+  _storage?: 'gradeRevisionRequests' | 'complaints';
+  chatMessages?: GradeRevisionMessage[];
 }
 
 export interface GradeRevisionMessage {

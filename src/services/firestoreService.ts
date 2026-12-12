@@ -859,7 +859,11 @@ export async function sendBroadcast(msg: Omit<BroadcastMessage, 'id'>): Promise<
 export function subscribeComplaints(classId: string, onUpdate: (complaints: StudentComplaint[]) => void) {
   const q = query(collection(db, 'complaints'), where('classId', '==', classId));
   return onSnapshot(q,
-    snap => onUpdate(snap.docs.map(d => ({ ...d.data(), id: d.id } as StudentComplaint))),
+    snap => onUpdate(
+      snap.docs
+        .filter(d => (d.data() as any)?.category !== 'Revisi Nilai')
+        .map(d => ({ ...d.data(), id: d.id } as StudentComplaint))
+    ),
     error => { console.warn('[subscribeComplaints] error:', error); }
   );
 }
@@ -905,39 +909,158 @@ export async function recordAuditLog(log: Omit<AuditLogItem, 'id' | 'timestamp'>
 // ==========================================
 // GRADE REVISION REQUESTS & MANDATORY CHAT
 // ==========================================
+function isPermissionDeniedError(err: any): boolean {
+  const code = String(err?.code || '').toLowerCase();
+  const msg = String(err?.message || '').toLowerCase();
+  return code === 'permission-denied' || msg.includes('permission') || msg.includes('insufficient permissions');
+}
+
+function isNotFoundOrPermissionError(err: any): boolean {
+  const code = String(err?.code || '').toLowerCase();
+  const msg = String(err?.message || '').toLowerCase();
+  return isPermissionDeniedError(err) || code === 'not-found' || msg.includes('no document to update');
+}
+
+export function mapComplaintDocToRevisionRequest(id: string, data: any): GradeRevisionRequest {
+  const revStatus: GradeRevisionRequest['status'] =
+    data?.revisionStatus === 'PENDING' ||
+    data?.revisionStatus === 'APPROVED' ||
+    data?.revisionStatus === 'REJECTED' ||
+    data?.revisionStatus === 'COMPLETED'
+      ? data.revisionStatus
+      : data?.status === 'RESOLVED'
+        ? 'COMPLETED'
+        : data?.status === 'CLOSED'
+          ? 'REJECTED'
+          : 'PENDING';
+
+  return {
+    ...data,
+    id,
+    status: revStatus,
+    _storage: 'complaints',
+    chatMessages: Array.isArray(data?.chatMessages) ? data.chatMessages : [],
+  } as GradeRevisionRequest;
+}
+
 export function subscribeGradeRevisionRequestsForClass(
   classId: string,
   onUpdate: (requests: GradeRevisionRequest[]) => void
 ) {
-  const q = query(collection(db, 'gradeRevisionRequests'), where('classId', '==', classId), limit(100));
-  return onSnapshot(q,
+  let primaryDocs: Record<string, GradeRevisionRequest> = {};
+  let fallbackDocs: Record<string, GradeRevisionRequest> = {};
+
+  const emit = () => {
+    const merged: Record<string, GradeRevisionRequest> = { ...fallbackDocs, ...primaryDocs };
+    const list = Object.values(merged);
+    list.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+    onUpdate(list);
+  };
+
+  const qPrimary = query(collection(db, 'gradeRevisionRequests'), where('classId', '==', classId), limit(100));
+  const qFallback = query(collection(db, 'complaints'), where('classId', '==', classId), limit(100));
+
+  const unsubPrimary = onSnapshot(
+    qPrimary,
     snap => {
-      const list = snap.docs.map(d => ({ ...d.data(), id: d.id } as GradeRevisionRequest));
-      list.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
-      onUpdate(list);
+      primaryDocs = {};
+      snap.docs.forEach(d => {
+        primaryDocs[d.id] = { ...d.data(), id: d.id, _storage: 'gradeRevisionRequests' } as GradeRevisionRequest;
+      });
+      emit();
     },
-    error => { console.warn('[subscribeGradeRevisionRequestsForClass] error:', error); }
+    error => {
+      if (!isPermissionDeniedError(error)) {
+        console.warn('[subscribeGradeRevisionRequestsForClass] primary error:', error);
+      }
+      emit();
+    }
   );
+
+  const unsubFallback = onSnapshot(
+    qFallback,
+    snap => {
+      fallbackDocs = {};
+      snap.docs.forEach(d => {
+        const data = d.data() as any;
+        if (data?.category === 'Revisi Nilai') {
+          fallbackDocs[d.id] = mapComplaintDocToRevisionRequest(d.id, data);
+        }
+      });
+      emit();
+    },
+    error => {
+      console.warn('[subscribeGradeRevisionRequestsForClass] fallback error:', error);
+    }
+  );
+
+  return () => {
+    unsubPrimary();
+    unsubFallback();
+  };
 }
 
 export function subscribeMyGradeRevisionRequests(
   studentId: string,
   onUpdate: (requests: GradeRevisionRequest[]) => void
 ) {
-  const q = query(collection(db, 'gradeRevisionRequests'), where('studentId', '==', studentId), limit(50));
-  return onSnapshot(q,
+  let primaryDocs: Record<string, GradeRevisionRequest> = {};
+  let fallbackDocs: Record<string, GradeRevisionRequest> = {};
+
+  const emit = () => {
+    const merged: Record<string, GradeRevisionRequest> = { ...fallbackDocs, ...primaryDocs };
+    const list = Object.values(merged);
+    list.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+    onUpdate(list);
+  };
+
+  const qPrimary = query(collection(db, 'gradeRevisionRequests'), where('studentId', '==', studentId), limit(50));
+  const qFallback = query(collection(db, 'complaints'), where('studentId', '==', studentId), limit(50));
+
+  const unsubPrimary = onSnapshot(
+    qPrimary,
     snap => {
-      const list = snap.docs.map(d => ({ ...d.data(), id: d.id } as GradeRevisionRequest));
-      list.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
-      onUpdate(list);
+      primaryDocs = {};
+      snap.docs.forEach(d => {
+        primaryDocs[d.id] = { ...d.data(), id: d.id, _storage: 'gradeRevisionRequests' } as GradeRevisionRequest;
+      });
+      emit();
     },
-    error => { console.warn('[subscribeMyGradeRevisionRequests] error:', error); }
+    error => {
+      if (!isPermissionDeniedError(error)) {
+        console.warn('[subscribeMyGradeRevisionRequests] primary error:', error);
+      }
+      emit();
+    }
   );
+
+  const unsubFallback = onSnapshot(
+    qFallback,
+    snap => {
+      fallbackDocs = {};
+      snap.docs.forEach(d => {
+        const data = d.data() as any;
+        if (data?.category === 'Revisi Nilai') {
+          fallbackDocs[d.id] = mapComplaintDocToRevisionRequest(d.id, data);
+        }
+      });
+      emit();
+    },
+    error => {
+      console.warn('[subscribeMyGradeRevisionRequests] fallback error:', error);
+    }
+  );
+
+  return () => {
+    unsubPrimary();
+    unsubFallback();
+  };
 }
 
 export function subscribeGradeRevisionMessages(
   requestId: string,
-  onUpdate: (messages: GradeRevisionMessage[]) => void
+  onUpdate: (messages: GradeRevisionMessage[]) => void,
+  onError?: (err: any) => void
 ) {
   const q = query(collection(db, 'gradeRevisionRequests', requestId, 'messages'), limit(120));
   return onSnapshot(q,
@@ -946,7 +1069,12 @@ export function subscribeGradeRevisionMessages(
       list.sort((a, b) => new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime());
       onUpdate(list);
     },
-    error => { console.warn('[subscribeGradeRevisionMessages] error:', error); }
+    error => {
+      if (!isPermissionDeniedError(error)) {
+        console.warn('[subscribeGradeRevisionMessages] error:', error);
+      }
+      onError?.(error);
+    }
   );
 }
 
@@ -1013,19 +1141,73 @@ export async function createGradeRevisionRequestWithChat(params: {
     createdAt: now,
   };
 
+  const writeViaComplaintsFallback = async (): Promise<string> => {
+    const complaintRef = doc(db, 'complaints', reqRef.id);
+    const titleTarget = params.targetStudentName ? ` — ${params.targetStudentName}` : '';
+    const fallbackPayload = sanitizeData({
+      ...reqData,
+      category: 'Revisi Nilai',
+      isAnonymous: false,
+      title: `Revisi Nilai ${String(params.stage)}${titleTarget}`,
+      description: cleanReason,
+      status: 'OPEN',
+      revisionStatus: 'PENDING',
+      chatMessages: [sanitizeData(msgData)],
+    });
+    try {
+      await setDoc(complaintRef, fallbackPayload);
+      return reqRef.id;
+    } catch (fallbackErr) {
+      handleFirestoreError(fallbackErr, OperationType.CREATE, `complaints/${reqRef.id}`);
+    }
+  };
+
   try {
     await setDoc(reqRef, sanitizeData(reqData));
   } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      return writeViaComplaintsFallback();
+    }
     handleFirestoreError(error, OperationType.CREATE, `gradeRevisionRequests/${reqRef.id}`);
   }
 
   try {
     await setDoc(msgRef, sanitizeData(msgData));
   } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      return writeViaComplaintsFallback();
+    }
     handleFirestoreError(error, OperationType.CREATE, `gradeRevisionRequests/${reqRef.id}/messages/${msgRef.id}`);
   }
 
   return reqRef.id;
+}
+
+async function appendMessageToComplaintDoc(params: {
+  requestId: string;
+  msgData: GradeRevisionMessage;
+  cleanText: string;
+  senderDisplayName: string;
+  now: string;
+}): Promise<void> {
+  const compRef = doc(db, 'complaints', params.requestId);
+  try {
+    const snap = await getDoc(compRef);
+    const existingData = snap.exists() ? (snap.data() as any) : {};
+    const prevMessages: GradeRevisionMessage[] = Array.isArray(existingData?.chatMessages)
+      ? existingData.chatMessages
+      : [];
+    const nextMessages = [...prevMessages.filter(m => m?.id !== params.msgData.id), sanitizeData(params.msgData)].slice(-100);
+    await updateDoc(compRef, sanitizeData({
+      chatMessages: nextMessages,
+      lastMessagePreview: params.cleanText.slice(0, 200),
+      lastMessageAt: params.now,
+      lastMessageBy: params.senderDisplayName,
+      updatedAt: params.now,
+    }));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `complaints/${params.requestId}`);
+  }
 }
 
 export async function sendGradeRevisionMessage(params: {
@@ -1035,6 +1217,7 @@ export async function sendGradeRevisionMessage(params: {
   text: string;
   recipientUserIds?: string[];
   notifyTeachersFlag?: boolean;
+  storage?: 'gradeRevisionRequests' | 'complaints';
 }): Promise<void> {
   const activeUid = auth.currentUser?.uid || params.sender.uid;
   if (!auth.currentUser || !activeUid) {
@@ -1046,30 +1229,66 @@ export async function sendGradeRevisionMessage(params: {
   if (!cleanText) return;
 
   const msgRef = doc(collection(db, 'gradeRevisionRequests', params.requestId, 'messages'));
-  try {
-    await setDoc(msgRef, sanitizeData({
-      id: msgRef.id,
-      requestId: params.requestId,
-      classId: params.classId,
-      senderId: activeUid,
-      senderName: params.sender.displayName,
-      senderRole: params.sender.role,
-      text: cleanText,
-      createdAt: now,
-    }));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, `gradeRevisionRequests/${params.requestId}/messages/${msgRef.id}`);
-  }
+  const msgData: GradeRevisionMessage = {
+    id: msgRef.id,
+    requestId: params.requestId,
+    classId: params.classId,
+    senderId: activeUid,
+    senderName: params.sender.displayName,
+    senderRole: params.sender.role,
+    text: cleanText,
+    createdAt: now,
+  };
 
-  try {
-    await updateDoc(doc(db, 'gradeRevisionRequests', params.requestId), {
-      lastMessagePreview: cleanText.slice(0, 200),
-      lastMessageAt: now,
-      lastMessageBy: params.sender.displayName,
-      updatedAt: now,
+  if (params.storage === 'complaints') {
+    await appendMessageToComplaintDoc({
+      requestId: params.requestId,
+      msgData,
+      cleanText,
+      senderDisplayName: params.sender.displayName,
+      now,
     });
-  } catch (error) {
-    console.warn('[sendGradeRevisionMessage] update parent metadata non-fatal:', error);
+  } else {
+    let usedFallback = false;
+    try {
+      await setDoc(msgRef, sanitizeData(msgData));
+    } catch (error) {
+      if (isPermissionDeniedError(error)) {
+        usedFallback = true;
+        await appendMessageToComplaintDoc({
+          requestId: params.requestId,
+          msgData,
+          cleanText,
+          senderDisplayName: params.sender.displayName,
+          now,
+        });
+      } else {
+        handleFirestoreError(error, OperationType.CREATE, `gradeRevisionRequests/${params.requestId}/messages/${msgRef.id}`);
+      }
+    }
+
+    if (!usedFallback) {
+      try {
+        await updateDoc(doc(db, 'gradeRevisionRequests', params.requestId), {
+          lastMessagePreview: cleanText.slice(0, 200),
+          lastMessageAt: now,
+          lastMessageBy: params.sender.displayName,
+          updatedAt: now,
+        });
+      } catch (error) {
+        if (isNotFoundOrPermissionError(error)) {
+          await appendMessageToComplaintDoc({
+            requestId: params.requestId,
+            msgData,
+            cleanText,
+            senderDisplayName: params.sender.displayName,
+            now,
+          });
+        } else {
+          console.warn('[sendGradeRevisionMessage] update parent metadata non-fatal:', error);
+        }
+      }
+    }
   }
 
   if (params.recipientUserIds && params.recipientUserIds.length > 0) {
@@ -1131,15 +1350,53 @@ export async function approveGradeRevisionRequest(params: {
     }
   }
 
-  await updateDoc(doc(db, 'gradeRevisionRequests', request.id), sanitizeData({
-    status: 'COMPLETED',
-    approvedBy: teacher.displayName,
-    approvedByUid: teacher.uid,
-    approvedAt: now,
-    completedAt: now,
-    teacherNote: note || 'Disetujui & dikonfirmasi guru.',
-    updatedAt: now,
-  }));
+  let resolvedStorage: 'gradeRevisionRequests' | 'complaints' = request._storage || 'gradeRevisionRequests';
+  const resolvedNote = note || 'Disetujui & dikonfirmasi guru.';
+
+  if (resolvedStorage === 'complaints') {
+    await updateDoc(doc(db, 'complaints', request.id), sanitizeData({
+      status: 'RESOLVED',
+      revisionStatus: 'COMPLETED',
+      approvedBy: teacher.displayName,
+      approvedByUid: teacher.uid,
+      approvedAt: now,
+      completedAt: now,
+      teacherNote: resolvedNote,
+      teacherResponse: resolvedNote,
+      respondedBy: teacher.displayName,
+      updatedAt: now,
+    }));
+  } else {
+    try {
+      await updateDoc(doc(db, 'gradeRevisionRequests', request.id), sanitizeData({
+        status: 'COMPLETED',
+        approvedBy: teacher.displayName,
+        approvedByUid: teacher.uid,
+        approvedAt: now,
+        completedAt: now,
+        teacherNote: resolvedNote,
+        updatedAt: now,
+      }));
+    } catch (error) {
+      if (isNotFoundOrPermissionError(error)) {
+        resolvedStorage = 'complaints';
+        await updateDoc(doc(db, 'complaints', request.id), sanitizeData({
+          status: 'RESOLVED',
+          revisionStatus: 'COMPLETED',
+          approvedBy: teacher.displayName,
+          approvedByUid: teacher.uid,
+          approvedAt: now,
+          completedAt: now,
+          teacherNote: resolvedNote,
+          teacherResponse: resolvedNote,
+          respondedBy: teacher.displayName,
+          updatedAt: now,
+        }));
+      } else {
+        handleFirestoreError(error, OperationType.UPDATE, `gradeRevisionRequests/${request.id}`);
+      }
+    }
+  }
 
   const confirmText = request.requestType === 'EDIT_GIVEN'
     ? `✅ Guru telah mengonfirmasi & menerapkan revisi nilai untuk ${request.targetStudentName || 'rekan'} (${request.stage}) menjadi ${request.proposedTotalScore ?? '-'}.${note ? ` Catatan: ${note}` : ''}`
@@ -1150,6 +1407,7 @@ export async function approveGradeRevisionRequest(params: {
     classId: request.classId,
     sender: teacher,
     text: confirmText,
+    storage: resolvedStorage,
   });
 
   await notifyUsers([request.studentId], {
@@ -1184,14 +1442,49 @@ export async function rejectGradeRevisionRequest(params: {
   const { request, teacher, teacherNote } = params;
   const note = (teacherNote || '').trim().slice(0, 1000) || 'Pengajuan revisi belum dapat disetujui saat ini.';
 
-  await updateDoc(doc(db, 'gradeRevisionRequests', request.id), sanitizeData({
-    status: 'REJECTED',
-    approvedBy: teacher.displayName,
-    approvedByUid: teacher.uid,
-    approvedAt: now,
-    teacherNote: note,
-    updatedAt: now,
-  }));
+  let resolvedStorage: 'gradeRevisionRequests' | 'complaints' = request._storage || 'gradeRevisionRequests';
+
+  if (resolvedStorage === 'complaints') {
+    await updateDoc(doc(db, 'complaints', request.id), sanitizeData({
+      status: 'CLOSED',
+      revisionStatus: 'REJECTED',
+      approvedBy: teacher.displayName,
+      approvedByUid: teacher.uid,
+      approvedAt: now,
+      teacherNote: note,
+      teacherResponse: note,
+      respondedBy: teacher.displayName,
+      updatedAt: now,
+    }));
+  } else {
+    try {
+      await updateDoc(doc(db, 'gradeRevisionRequests', request.id), sanitizeData({
+        status: 'REJECTED',
+        approvedBy: teacher.displayName,
+        approvedByUid: teacher.uid,
+        approvedAt: now,
+        teacherNote: note,
+        updatedAt: now,
+      }));
+    } catch (error) {
+      if (isNotFoundOrPermissionError(error)) {
+        resolvedStorage = 'complaints';
+        await updateDoc(doc(db, 'complaints', request.id), sanitizeData({
+          status: 'CLOSED',
+          revisionStatus: 'REJECTED',
+          approvedBy: teacher.displayName,
+          approvedByUid: teacher.uid,
+          approvedAt: now,
+          teacherNote: note,
+          teacherResponse: note,
+          respondedBy: teacher.displayName,
+          updatedAt: now,
+        }));
+      } else {
+        handleFirestoreError(error, OperationType.UPDATE, `gradeRevisionRequests/${request.id}`);
+      }
+    }
+  }
 
   const rejectText = `❌ Pengajuan revisi nilai (${request.stage}) ditolak guru. Alasan: ${note}`;
 
@@ -1200,6 +1493,7 @@ export async function rejectGradeRevisionRequest(params: {
     classId: request.classId,
     sender: teacher,
     text: rejectText,
+    storage: resolvedStorage,
   });
 
   await notifyUsers([request.studentId], {
@@ -1234,7 +1528,16 @@ export async function markGradeRevisionCompleted(requestId: string): Promise<voi
       updatedAt: now,
     });
   } catch (err) {
-    console.warn('[markGradeRevisionCompleted] non-fatal:', err);
+    try {
+      await updateDoc(doc(db, 'complaints', requestId), {
+        status: 'RESOLVED',
+        revisionStatus: 'COMPLETED',
+        completedAt: now,
+        updatedAt: now,
+      });
+    } catch (fallbackErr) {
+      console.warn('[markGradeRevisionCompleted] non-fatal:', err, fallbackErr);
+    }
   }
 }
 

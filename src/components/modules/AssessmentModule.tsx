@@ -15,6 +15,7 @@ import {
   detectPerformanceRubricMode,
   extractGroupPerformanceScore,
   getPerformanceRubricBreakdown,
+  isGroupPerformanceAssessment,
   PerformanceRubricMode,
   PerformanceRubricScores,
   resolveAccumulationWeights,
@@ -112,9 +113,10 @@ export const AssessmentModule: React.FC = () => {
   const [perfComment, setPerfComment] = useState<string>('');
   const [savingPerf, setSavingPerf] = useState(false);
 
-  // State Modal Siapa Menilai Siapa
+  // State Modal Log Relasi Penilaian 360° / Riwayat Penilaian Saya
   const [isWhoModalOpen, setIsWhoModalOpen] = useState(false);
   const [whoSearchQuery, setWhoSearchQuery] = useState('');
+  const [whoStudentFilter, setWhoStudentFilter] = useState<string>('ALL');
   const [myRevisionRequests, setMyRevisionRequests] = useState<GradeRevisionRequest[]>([]);
   const [activeRevisionRequestId, setActiveRevisionRequestId] = useState<string | null>(null);
   const [revisionReasonInput, setRevisionReasonInput] = useState<string>('');
@@ -595,6 +597,58 @@ export const AssessmentModule: React.FC = () => {
   };
 
   const handleRekap = () => {
+    if (!canManageAll) {
+      const myStageAssessments = allAssessments.filter(
+        a => !isGroupPerformanceAssessment(a) && a.stage === selectedStage && a.assessorId === user?.uid
+      );
+      const mySheet = {
+        name: 'Riwayat Penilaian Saya',
+        headers: [
+          'No',
+          'Nama Penilai',
+          'Peran Penilai',
+          'Kategori Hubungan',
+          'Siswa Dinilai',
+          'Peran Siswa',
+          'Divisi Siswa',
+          'Tahap',
+          'Skor Akhir (0-100)',
+          'Predikat',
+          'Rincian Skor Indikator',
+          'Komentar / Catatan',
+          'Waktu Penilaian',
+        ],
+        rows: myStageAssessments.map((a, i) => {
+          const pred = getPredikat(a.totalScore);
+          const cat = (a as any).assessorCategory || 'REKAN';
+          const scoresDetail = a.scores
+            ? Object.entries(a.scores).map(([k, v]) => `${k}: ${v}`).join(', ')
+            : '-';
+          return [
+            i + 1,
+            a.assessorName || user?.displayName || '-',
+            a.assessorRole || user?.role || '-',
+            cat,
+            a.studentName || '-',
+            a.studentRole || '-',
+            a.studentDivision || '-',
+            a.stage,
+            a.totalScore ?? '-',
+            pred.predikat,
+            scoresDetail,
+            a.comment || '-',
+            a.createdAt ? new Date(a.createdAt).toLocaleString('id-ID') : '-',
+          ];
+        }),
+      };
+      exportMultiSheetXLSX(
+        `Riwayat_Penilaian_Saya_${activeClass?.name || 'Kelas'}_${selectedStage}_${new Date().toISOString().slice(0, 10)}.xlsx`,
+        [mySheet]
+      );
+      showToast(`✅ Riwayat penilaian Anda (${selectedStage}) berhasil di-export!`, 'success');
+      return;
+    }
+
     const sortedStudents = [...students].sort((a, b) =>
       (a.displayName || '').localeCompare(b.displayName || '', 'id', { sensitivity: 'base' })
     );
@@ -615,7 +669,7 @@ export const AssessmentModule: React.FC = () => {
         'Status Penilaian',
       ],
       rows: sortedStudents.map((s, idx) => {
-        const recs = allAssessments.filter(a => a.studentId === s.uid && a.stage === selectedStage);
+        const recs = allAssessments.filter(a => !isGroupPerformanceAssessment(a) && a.studentId === s.uid && a.stage === selectedStage);
         const avgScore = recs.length > 0
           ? Math.round((recs.reduce((acc, r) => acc + (r.totalScore || 0), 0) / recs.length) * 10) / 10
           : null;
@@ -635,10 +689,10 @@ export const AssessmentModule: React.FC = () => {
       }),
     };
 
-    // Sheet 2: Siapa Menilai Siapa (Detail Relasi & Indikator Tahap Ini)
-    const stageAssessments = allAssessments.filter(a => a.stage === selectedStage);
+    // Sheet 2: Log Relasi Penilaian 360 (Detail Relasi & Indikator Tahap Ini)
+    const stageAssessments = allAssessments.filter(a => !isGroupPerformanceAssessment(a) && a.stage === selectedStage);
     const sheet2 = {
-      name: 'Siapa Menilai Siapa',
+      name: 'Log Relasi Penilaian 360',
       headers: [
         'No',
         'Nama Penilai',
@@ -699,7 +753,7 @@ export const AssessmentModule: React.FC = () => {
       `Rekap_Nilai_${activeClass?.name || 'Kelas'}_${selectedStage}_${new Date().toISOString().slice(0, 10)}.xlsx`,
       [sheet1, sheet2, sheet3]
     );
-    showToast(`✅ Rekap nilai dan data siapa menilai siapa (${selectedStage}) berhasil di-export!`, 'success');
+    showToast(`✅ Rekap nilai dan log relasi penilaian 360° (${selectedStage}) berhasil di-export!`, 'success');
   };
 
   const getStudentStatus = (studentId: string) => {
@@ -776,13 +830,15 @@ export const AssessmentModule: React.FC = () => {
               type="button"
               onClick={() => setIsWhoModalOpen(true)}
               className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs flex items-center gap-1.5 transition shadow-xs"
-              title="Lihat riwayat siswa siapa menilai siapa"
+              title={canManageAll ? 'Lihat log relasi penilaian 360° per siswa' : 'Lihat riwayat penilaian yang Anda berikan'}
             >
-              <Users className="w-3.5 h-3.5" /> Lihat Siapa Menilai Siapa
+              <Users className="w-3.5 h-3.5" /> {canManageAll ? 'Log Relasi Penilaian 360°' : 'Riwayat Penilaian Saya'}
             </button>
-            <button onClick={handleRekap} className="px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs flex items-center gap-1.5 transition">
-              <Download className="w-3.5 h-3.5" /> Rekap Excel
-            </button>
+            {canManageAll && (
+              <button onClick={handleRekap} className="px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs flex items-center gap-1.5 transition">
+                <Download className="w-3.5 h-3.5" /> Rekap Excel
+              </button>
+            )}
             <button
               onClick={async () => {
                 if (!activeClass) return;
@@ -1412,7 +1468,7 @@ export const AssessmentModule: React.FC = () => {
         </div>
       )}
 
-      {/* MODAL LIHAT SIAPA MENILAI SIAPA */}
+      {/* MODAL LOG RELASI PENILAIAN 360° / RIWAYAT PENILAIAN SAYA */}
       {isWhoModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="w-full max-w-3xl bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-700 flex flex-col max-h-[85vh] overflow-hidden">
@@ -1424,10 +1480,14 @@ export const AssessmentModule: React.FC = () => {
                 </span>
                 <div>
                   <h3 className="text-sm font-black text-slate-900 dark:text-white">
-                    Riwayat Siapa Menilai Siapa — {activeClass.name}
+                    {canManageAll
+                      ? `Log Relasi Penilaian 360° — ${activeClass.name}`
+                      : `Riwayat Penilaian Saya — ${activeClass.name}`}
                   </h3>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Daftar form evaluasi rekan & guru untuk tahap <strong>{selectedStage}</strong>
+                    {canManageAll
+                      ? <>Daftar log evaluasi penilai &amp; terilai untuk tahap <strong>{selectedStage}</strong></>
+                      : <>Menampilkan hanya evaluasi yang Anda kirimkan untuk teman sasaran pada tahap <strong>{selectedStage}</strong></>}
                   </p>
                 </div>
               </div>
@@ -1436,7 +1496,7 @@ export const AssessmentModule: React.FC = () => {
                   type="button"
                   onClick={handleRekap}
                   className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition"
-                  title="Unduh data siapa menilai siapa ke Excel"
+                  title={canManageAll ? 'Unduh log relasi penilaian 360° ke Excel' : 'Unduh riwayat penilaian saya ke Excel'}
                 >
                   <Download className="w-3.5 h-3.5" /> Export Excel
                 </button>
@@ -1450,25 +1510,42 @@ export const AssessmentModule: React.FC = () => {
               </div>
             </div>
 
-            {/* Search Bar */}
-            <div className="p-4 border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-850 shrink-0">
-              <div className="relative">
+            {/* Search & Per-Student Filter */}
+            <div className="p-4 border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-850 shrink-0 flex flex-col sm:flex-row gap-2.5">
+              <div className="relative flex-1">
                 <Search className="w-4 h-4 absolute left-3.5 top-2.5 text-slate-400" />
                 <input
                   type="text"
-                  placeholder="Cari nama penilai atau nama siswa yang dinilai..."
+                  placeholder={canManageAll ? 'Cari nama penilai atau siswa yang dinilai...' : 'Cari nama siswa yang Anda nilai...'}
                   value={whoSearchQuery}
                   onChange={(e) => setWhoSearchQuery(e.target.value)}
                   className="w-full pl-9 pr-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-white"
                 />
               </div>
+              {canManageAll && (
+                <select
+                  value={whoStudentFilter}
+                  onChange={(e) => setWhoStudentFilter(e.target.value)}
+                  className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-white"
+                >
+                  <option value="ALL">Semua Siswa ({students.length})</option>
+                  {students.map(st => (
+                    <option key={st.uid} value={st.uid}>{st.displayName} ({st.role})</option>
+                  ))}
+                </select>
+              )}
             </div>
 
             {/* List */}
             <div className="p-5 overflow-y-auto flex-1 space-y-3">
               {(() => {
                 const list = allAssessments.filter(a => {
+                  if (isGroupPerformanceAssessment(a)) return false;
                   if (a.stage !== selectedStage) return false;
+                  if (!canManageAll && a.assessorId !== user?.uid) return false;
+                  if (canManageAll && whoStudentFilter !== 'ALL' && a.studentId !== whoStudentFilter && a.assessorId !== whoStudentFilter) {
+                    return false;
+                  }
                   if (!whoSearchQuery.trim()) return true;
                   const q = whoSearchQuery.toLowerCase();
                   return (
@@ -1483,8 +1560,16 @@ export const AssessmentModule: React.FC = () => {
                   return (
                     <div className="p-12 text-center text-slate-400">
                       <AlertCircle className="w-10 h-10 mx-auto text-slate-300 mb-2" />
-                      <p className="text-xs font-bold text-slate-600 dark:text-slate-300">Belum ada penilaian tercatat untuk tahap {selectedStage}.</p>
-                      <p className="text-[11px] text-slate-400 mt-1">Siswa atau guru belum mengirimkan form evaluasi untuk tahap ini.</p>
+                      <p className="text-xs font-bold text-slate-600 dark:text-slate-300">
+                        {canManageAll
+                          ? `Belum ada penilaian tercatat untuk tahap ${selectedStage}.`
+                          : `Anda belum mengirimkan penilaian untuk tahap ${selectedStage}.`}
+                      </p>
+                      <p className="text-[11px] text-slate-400 mt-1">
+                        {canManageAll
+                          ? 'Siswa atau guru belum mengirimkan form evaluasi untuk tahap ini.'
+                          : 'Penilaian yang telah Anda kirim untuk teman sasaran akan muncul di sini.'}
+                      </p>
                     </div>
                   );
                 }

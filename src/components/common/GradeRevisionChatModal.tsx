@@ -23,6 +23,7 @@ import {
   sendGradeRevisionMessage,
   subscribeGradeRevisionMessages,
   fetchUsersByClass,
+  mapComplaintDocToRevisionRequest,
 } from '../../services/firestoreService';
 
 const BAD_WORDS = [
@@ -63,8 +64,13 @@ export const GradeRevisionChatModal: React.FC<GradeRevisionChatModalProps> = ({
 
   const canConfirm = isTeacher || isGuruPengampu || isAdminRole;
   const [request, setRequest] = useState<GradeRevisionRequest | null>(initialRequest);
-  const [messages, setMessages] = useState<GradeRevisionMessage[]>([]);
+  const [messages, setMessages] = useState<GradeRevisionMessage[]>(initialRequest?.chatMessages || []);
   const [loadingReq, setLoadingReq] = useState(!initialRequest);
+  const [storageMode, setStorageMode] = useState<'gradeRevisionRequests' | 'complaints'>(
+    initialRequest?._storage || 'gradeRevisionRequests'
+  );
+  const [guruPhone, setGuruPhone] = useState<string>('');
+  const [guruName, setGuruName] = useState<string>('');
   const [chatText, setChatText] = useState('');
   const [sendingMsg, setSendingMsg] = useState(false);
 
@@ -75,31 +81,102 @@ export const GradeRevisionChatModal: React.FC<GradeRevisionChatModalProps> = ({
 
   useEffect(() => {
     if (!requestId) return;
+    let cancelled = false;
     setLoadingReq(!initialRequest);
-
-    const unsubReq = onSnapshot(
-      doc(db, 'gradeRevisionRequests', requestId),
-      snap => {
-        if (snap.exists()) {
-          setRequest({ ...snap.data(), id: snap.id } as GradeRevisionRequest);
-        }
-        setLoadingReq(false);
-      },
-      err => {
-        console.warn('[GradeRevisionChatModal] req error:', err);
-        setLoadingReq(false);
+    if (initialRequest) {
+      setRequest(initialRequest);
+      if (initialRequest._storage) setStorageMode(initialRequest._storage);
+      if (Array.isArray(initialRequest.chatMessages)) {
+        setMessages(initialRequest.chatMessages);
       }
-    );
+    }
 
-    const unsubMsg = subscribeGradeRevisionMessages(requestId, list => {
-      setMessages(list);
-    });
+    let unsubReq: (() => void) | null = null;
+    let unsubMsg: (() => void) | null = null;
+    let unsubFallback: (() => void) | null = null;
+
+    const activateFallbackSubscription = () => {
+      if (cancelled || unsubFallback) return;
+      unsubReq?.();
+      unsubMsg?.();
+      unsubReq = null;
+      unsubMsg = null;
+      setStorageMode('complaints');
+      unsubFallback = onSnapshot(
+        doc(db, 'complaints', requestId),
+        snap => {
+          if (cancelled) return;
+          if (snap.exists()) {
+            const mapped = mapComplaintDocToRevisionRequest(snap.id, snap.data());
+            setRequest(mapped);
+            const list = Array.isArray(mapped.chatMessages) ? [...mapped.chatMessages] : [];
+            list.sort((a, b) => new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime());
+            setMessages(list);
+          }
+          setLoadingReq(false);
+        },
+        err => {
+          console.warn('[GradeRevisionChatModal] fallback req error:', err);
+          if (!cancelled) setLoadingReq(false);
+        }
+      );
+    };
+
+    if (initialRequest?._storage === 'complaints') {
+      activateFallbackSubscription();
+    } else {
+      unsubReq = onSnapshot(
+        doc(db, 'gradeRevisionRequests', requestId),
+        snap => {
+          if (cancelled) return;
+          if (snap.exists()) {
+            setStorageMode('gradeRevisionRequests');
+            setRequest({ ...snap.data(), id: snap.id, _storage: 'gradeRevisionRequests' } as GradeRevisionRequest);
+            setLoadingReq(false);
+          } else {
+            activateFallbackSubscription();
+          }
+        },
+        () => {
+          activateFallbackSubscription();
+        }
+      );
+
+      unsubMsg = subscribeGradeRevisionMessages(
+        requestId,
+        list => {
+          if (!cancelled) setMessages(list);
+        },
+        () => {
+          activateFallbackSubscription();
+        }
+      );
+    }
 
     return () => {
-      unsubReq();
-      unsubMsg();
+      cancelled = true;
+      unsubReq?.();
+      unsubMsg?.();
+      unsubFallback?.();
     };
   }, [requestId]);
+
+  useEffect(() => {
+    const clsId = request?.classId || initialRequest?.classId;
+    if (!clsId) return;
+    let active = true;
+    fetchUsersByClass(clsId)
+      .then(list => {
+        if (!active) return;
+        const guru = list.find(u => ['Guru Pengampu', 'Guru Pembina', 'Admin', 'Super Admin'].includes(u.role) && u.phone);
+        if (guru) {
+          setGuruPhone(guru.phone || '');
+          setGuruName(guru.displayName || '');
+        }
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [request?.classId, initialRequest?.classId]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -127,6 +204,7 @@ export const GradeRevisionChatModal: React.FC<GradeRevisionChatModalProps> = ({
         text,
         notifyTeachersFlag: isStudentSender,
         recipientUserIds: !isStudentSender ? [request.studentId] : undefined,
+        storage: request._storage || storageMode,
       });
       setChatText('');
     } catch (err: any) {
@@ -200,24 +278,17 @@ export const GradeRevisionChatModal: React.FC<GradeRevisionChatModalProps> = ({
     },
   };
 
-  const handleOpenWhatsAppGuru = async () => {
-    if (!request) return;
-    try {
-      const list = await fetchUsersByClass(request.classId);
-      const guru = list.find(u => ['Guru Pengampu', 'Guru Pembina', 'Admin', 'Super Admin'].includes(u.role) && u.phone);
-      let phoneClean = (guru?.phone || '').replace(/\D/g, '');
-      if (phoneClean.startsWith('0')) phoneClean = '62' + phoneClean.slice(1);
-      const targetName = request.targetStudentName || request.studentName || 'rekan';
-      const guruName = guru?.displayName ? ` (${guru.displayName})` : '';
-      const msg = `Halo Bapak/Ibu Guru${guruName}, saya ${user?.displayName} (${user?.role}) telah mengusulkan revisi nilai untuk ${targetName} pada Tahap ${request.stage} dari ${request.currentScore ?? '-'} menjadi ${request.proposedTotalScore ?? '-'}. Alasan: ${request.reason}. Mohon konfirmasi dan persetujuannya. Terima kasih.`;
-      const url = phoneClean
-        ? `https://wa.me/${phoneClean}?text=${encodeURIComponent(msg)}`
-        : `https://wa.me/?text=${encodeURIComponent(msg)}`;
-      window.open(url, '_blank', 'noopener,noreferrer');
-    } catch {
-      showToast('Gagal membuka WhatsApp guru.', 'error');
-    }
-  };
+  const whatsAppHref = (() => {
+    if (!request) return '#';
+    let phoneClean = guruPhone.replace(/\D/g, '');
+    if (phoneClean.startsWith('0')) phoneClean = '62' + phoneClean.slice(1);
+    const targetName = request.targetStudentName || request.studentName || 'rekan';
+    const guruLabel = guruName ? ` (${guruName})` : '';
+    const msg = `Halo Bapak/Ibu Guru${guruLabel}, saya ${user?.displayName} (${user?.role}) telah mengusulkan revisi nilai untuk ${targetName} pada Tahap ${request.stage} dari ${request.currentScore ?? '-'} menjadi ${request.proposedTotalScore ?? '-'}. Alasan: ${request.reason}. Mohon konfirmasi dan persetujuannya. Terima kasih.`;
+    return phoneClean
+      ? `https://wa.me/${phoneClean}?text=${encodeURIComponent(msg)}`
+      : `https://wa.me/?text=${encodeURIComponent(msg)}`;
+  })();
 
   const st = request ? (statusMeta[request.status] || statusMeta.PENDING) : statusMeta.PENDING;
   const badWordCheck = checkRevisionBadWords(chatText);
@@ -267,13 +338,14 @@ export const GradeRevisionChatModal: React.FC<GradeRevisionChatModalProps> = ({
                   <p className="font-black">Minta Persetujuan ke WhatsApp Guru</p>
                   <p className="text-[11px] opacity-90">Guru tidak menerima notifikasi aplikasi. Klik untuk kirim pesan ke WA Guru.</p>
                 </div>
-                <button
-                  type="button"
-                  onClick={handleOpenWhatsAppGuru}
+                <a
+                  href={whatsAppHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
                   className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs shrink-0"
                 >
                   💬 WhatsApp Guru
-                </button>
+                </a>
               </div>
             )}
             {/* Ringkasan Pengajuan */}
@@ -448,38 +520,44 @@ export const GradeRevisionChatModal: React.FC<GradeRevisionChatModalProps> = ({
             )}
 
             {/* Input Chat */}
-            <form
-              onSubmit={handleSend}
-              className="p-3.5 bg-slate-50 dark:bg-slate-800/80 border-t border-slate-200 dark:border-slate-700 space-y-1.5 shrink-0"
-            >
-              {badWordCheck.has && (
-                <p className="text-[10px] font-bold text-rose-600 flex items-center gap-1 px-1">
-                  <AlertTriangle className="w-3 h-3" /> Pesan mengandung kata tidak pantas ({badWordCheck.found.join(', ')})
-                </p>
-              )}
-              <div className="flex items-center gap-2">
-                <input
-                  type="text"
-                  value={chatText}
-                  onChange={e => setChatText(e.target.value)}
-                  maxLength={500}
-                  placeholder={
-                    canConfirm
-                      ? 'Tulis balasan chat kepada siswa...'
-                      : 'Tulis pesan diskusi kepada guru...'
-                  }
-                  className="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-800 dark:text-white"
-                />
-                <button
-                  type="submit"
-                  disabled={sendingMsg || !chatText.trim() || badWordCheck.has}
-                  className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs flex items-center gap-1.5 disabled:opacity-50 shadow-xs shrink-0"
-                >
-                  <Send className="w-3.5 h-3.5" />
-                  Kirim
-                </button>
+            {!canConfirm && (request._storage === 'complaints' || storageMode === 'complaints') && request.status !== 'PENDING' ? (
+              <div className="p-3.5 bg-slate-50 dark:bg-slate-800/80 border-t border-slate-200 dark:border-slate-700 text-center text-[11px] font-semibold text-slate-500 dark:text-slate-400 shrink-0">
+                Pengajuan revisi ini sudah selesai diproses guru. Silakan ajukan revisi baru jika ada perubahan nilai lagi.
               </div>
-            </form>
+            ) : (
+              <form
+                onSubmit={handleSend}
+                className="p-3.5 bg-slate-50 dark:bg-slate-800/80 border-t border-slate-200 dark:border-slate-700 space-y-1.5 shrink-0"
+              >
+                {badWordCheck.has && (
+                  <p className="text-[10px] font-bold text-rose-600 flex items-center gap-1 px-1">
+                    <AlertTriangle className="w-3 h-3" /> Pesan mengandung kata tidak pantas ({badWordCheck.found.join(', ')})
+                  </p>
+                )}
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={chatText}
+                    onChange={e => setChatText(e.target.value)}
+                    maxLength={500}
+                    placeholder={
+                      canConfirm
+                        ? 'Tulis balasan chat kepada siswa...'
+                        : 'Tulis pesan diskusi kepada guru...'
+                    }
+                    className="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-800 dark:text-white"
+                  />
+                  <button
+                    type="submit"
+                    disabled={sendingMsg || !chatText.trim() || badWordCheck.has}
+                    className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs flex items-center gap-1.5 disabled:opacity-50 shadow-xs shrink-0"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    Kirim
+                  </button>
+                </div>
+              </form>
+            )}
           </>
         )}
       </div>

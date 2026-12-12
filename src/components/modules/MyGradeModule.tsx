@@ -934,7 +934,7 @@ export const MyGradeModule: React.FC = () => {
 
       {categoryData.length > 0 && (
         <div className="p-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-sm">
-          <h3 className="text-sm font-extrabold text-slate-900 dark:text-white mb-3 flex items-center gap-2"><Users className="w-4 h-4 text-blue-600" /> Siapa yang Menilai Saya</h3>
+          <h3 className="text-sm font-extrabold text-slate-900 dark:text-white mb-3 flex items-center gap-2"><Users className="w-4 h-4 text-blue-600" /> Distribusi Penilai Saya</h3>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             {categoryData.map((cat, i) => (
               <div key={i} className={`p-3 rounded-2xl border-2 ${getCategoryBadgeClass(cat.name as AssessorCategory)}`}>
