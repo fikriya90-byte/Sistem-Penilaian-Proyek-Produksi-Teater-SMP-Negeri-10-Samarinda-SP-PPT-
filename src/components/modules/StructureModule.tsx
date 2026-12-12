@@ -5,11 +5,12 @@ import {
   Users, Camera, Pencil, Check, X, Lock, Unlock, Download, Eye,
   KeyRound, EyeOff, Copy, Mail, UserCog, Save, ShieldAlert,
   RefreshCw, AlertTriangle, Info, Shield, Layers, Send, CheckCircle2,
+  Trash2,
 } from 'lucide-react';
 import { useAuth } from '../../core/authContext';
 import { DIVISIONS, getDivisionFromRole } from '../../core/constants';
 import { UserProfile, UserRole } from '../../core/types';
-import { fetchUsersByClass, updateUserProfile, recordAuditLog } from '../../services/firestoreService';
+import { fetchUsersByClass, updateUserProfile, recordAuditLog, invalidateUsersCache } from '../../services/firestoreService';
 import { useToast } from '../common/Toast';
 import { PhotoUploadModal } from '../common/PhotoUploadModal';
 import {
@@ -19,7 +20,7 @@ import {
   generateReadablePassword,
 } from '../../services/adminService';
 import {
-  doc, getDoc, setDoc, updateDoc, collection,
+  doc, getDoc, setDoc, updateDoc, deleteDoc, collection,
 } from 'firebase/firestore';
 import { db } from '../../core/firebase';
 
@@ -116,6 +117,14 @@ export const StructureModule: React.FC = () => {
   const [targetNewPwd, setTargetNewPwd] = useState('');
   const [manualOldPwd, setManualOldPwd] = useState('');
   const [showNewPwdInModal, setShowNewPwdInModal] = useState(true);
+
+  // Delete student confirmation modal (Guru)
+  const [deleteModal, setDeleteModal] = useState<{
+    open: boolean;
+    member: UserProfile | null;
+  }>({ open: false, member: null });
+  const [deleteConfirmText, setDeleteConfirmText] = useState('');
+  const [deletingStudent, setDeletingStudent] = useState(false);
 
   const canEditPhotos =
     isTeacher || isGuruPengampu || isAdminRole || isPimprod ||
@@ -474,6 +483,71 @@ export const StructureModule: React.FC = () => {
         errorMessage: err?.message || 'Gagal mengganti password siswa.',
         requiresFallback: true,
       }));
+    }
+  };
+
+  const isProtectedAccount = (m: UserProfile) =>
+    m.uid === user?.uid ||
+    ['Guru Pengampu', 'Guru Pembina', 'Admin', 'Super Admin'].includes(m.role);
+
+  const openDeleteStudentModal = (m: UserProfile) => {
+    if (isProtectedAccount(m)) {
+      showToast('Akun guru, admin, atau akun sendiri tidak dapat dihapus dari menu ini.', 'warning');
+      return;
+    }
+    setDeleteConfirmText('');
+    setDeleteModal({ open: true, member: m });
+  };
+
+  const closeDeleteStudentModal = () => {
+    if (deletingStudent) return;
+    setDeleteModal({ open: false, member: null });
+    setDeleteConfirmText('');
+  };
+
+  const handleConfirmDeleteStudent = async () => {
+    const target = deleteModal.member;
+    if (!target || !user) return;
+    if (isProtectedAccount(target)) {
+      showToast('Akun ini dilindungi dan tidak dapat dihapus.', 'error');
+      return;
+    }
+    if (deleteConfirmText.trim().toLowerCase() !== (target.displayName || '').trim().toLowerCase()) {
+      showToast('Nama konfirmasi belum cocok.', 'warning');
+      return;
+    }
+
+    setDeletingStudent(true);
+    try {
+      await deleteDoc(doc(db, 'users', target.uid));
+      try {
+        await deleteDoc(doc(db, 'userCredentials', target.uid));
+      } catch { /* ignore */ }
+
+      try {
+        await recordAuditLog({
+          userId: user.uid,
+          userName: user.displayName,
+          role: user.role,
+          action: 'DELETE',
+          targetType: 'User',
+          targetId: target.uid,
+          details: `Hapus siswa dari Kerabat Kerja: ${target.displayName} (${target.email})`,
+        });
+      } catch { /* ignore */ }
+
+      invalidateUsersCache(activeClass?.id);
+      setMembers(prev => prev.filter(m => m.uid !== target.uid));
+      if (selectedMember?.uid === target.uid) {
+        setSelectedMember(null);
+      }
+      setDeleteModal({ open: false, member: null });
+      setDeleteConfirmText('');
+      showToast(`Siswa ${target.displayName} berhasil dihapus.`, 'info');
+    } catch (err: any) {
+      showToast('Gagal menghapus siswa: ' + (err?.message || 'Unknown error'), 'error');
+    } finally {
+      setDeletingStudent(false);
     }
   };
 
@@ -871,9 +945,16 @@ export const StructureModule: React.FC = () => {
                     )}
                   </button>
                   <button onClick={() => setPhotoModalMember(selectedMember)}
-                    className="col-span-2 p-2.5 rounded-xl bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-amber-200 dark:border-amber-500/40 text-blue-700 dark:text-blue-300 font-bold text-[11px] flex items-center justify-center gap-1.5">
+                    className={`${isProtectedAccount(selectedMember) ? 'col-span-2' : ''} p-2.5 rounded-xl bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-amber-200 dark:border-amber-500/40 text-blue-700 dark:text-blue-300 font-bold text-[11px] flex items-center justify-center gap-1.5`}>
                     <Camera className="w-3.5 h-3.5" /> Ganti Foto
                   </button>
+
+                  {!isProtectedAccount(selectedMember) && (
+                    <button onClick={() => openDeleteStudentModal(selectedMember)}
+                      className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-500/15 hover:bg-rose-100 dark:hover:bg-rose-500/25 border border-rose-300 dark:border-rose-500/40 text-rose-700 dark:text-rose-300 font-bold text-[11px] flex items-center justify-center gap-1.5 transition">
+                      <Trash2 className="w-3.5 h-3.5" /> Hapus Siswa
+                    </button>
+                  )}
                 </div>
               </div>
             )}
@@ -1202,14 +1283,9 @@ export const StructureModule: React.FC = () => {
                 <>
                   <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 flex items-start gap-2.5">
                     <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-                    <div className="text-[11px] text-amber-900 dark:text-amber-200 leading-relaxed space-y-1.5">
-                      <p>{pwdChangeModal.errorMessage}</p>
-                      {pwdChangeModal.adminNotConfigured && (
-                        <p className="text-[10px] text-amber-800 dark:text-amber-300/90 border-t border-amber-200/80 dark:border-amber-500/30 pt-1.5">
-                          Info: Agar guru bisa langsung menimpa password siswa di Firebase Auth + Firestore tanpa menunggu Gmail meski password lama lupa/berbeda, pastikan izin Firebase Admin (IAM) proyek sudah diberikan ke server aplikasi.
-                        </p>
-                      )}
-                    </div>
+                    <p className="text-[11px] text-amber-900 dark:text-amber-200 leading-relaxed">
+                      {pwdChangeModal.errorMessage}
+                    </p>
                   </div>
 
                   <div>
@@ -1399,6 +1475,95 @@ export const StructureModule: React.FC = () => {
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* MODAL KONFIRMASI HAPUS SISWA */}
+      {deleteModal.open && deleteModal.member && (
+        <div className="fixed inset-0 z-[95] flex items-center justify-center p-3 sm:p-6 bg-slate-950/80 backdrop-blur-sm overflow-y-auto">
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border-2 border-rose-200 dark:border-rose-500/40 p-6 my-auto">
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="text-base font-extrabold text-rose-900 dark:text-rose-300 flex items-center gap-2">
+                <Trash2 className="w-5 h-5 text-rose-500" />
+                Konfirmasi Hapus Siswa
+              </h3>
+              <button
+                type="button"
+                disabled={deletingStudent}
+                onClick={closeDeleteStudentModal}
+                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 space-y-1.5 text-xs mb-3">
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500 dark:text-slate-400">Nama:</span>
+                <span className="font-bold text-slate-900 dark:text-white text-right">{deleteModal.member.displayName}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500 dark:text-slate-400">Email:</span>
+                <span className="font-mono font-semibold text-slate-700 dark:text-slate-200 truncate max-w-[210px]">{deleteModal.member.email || '-'}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500 dark:text-slate-400">Peran:</span>
+                <span className="font-bold text-slate-800 dark:text-slate-200">{deleteModal.member.role}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500 dark:text-slate-400">Kelas:</span>
+                <span className="font-bold text-slate-800 dark:text-slate-200">{deleteModal.member.className || activeClass?.name || '-'}</span>
+              </div>
+            </div>
+
+            <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 mb-3 flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+              <p className="text-xs text-rose-900 dark:text-rose-200 leading-relaxed">
+                Profil siswa dan akses kelas di Firestore akan dihapus permanen. <strong>Tindakan ini tidak dapat dibatalkan.</strong>
+              </p>
+            </div>
+
+            <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+              Ketik nama siswa persis untuk konfirmasi:
+            </label>
+            <div className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 mb-2 text-xs font-mono text-slate-700 dark:text-slate-300 select-all">
+              {deleteModal.member.displayName}
+            </div>
+            <input
+              type="text"
+              value={deleteConfirmText}
+              onChange={(e) => setDeleteConfirmText(e.target.value)}
+              placeholder="Ketik nama siswa di sini..."
+              autoFocus
+              className={`w-full px-3.5 py-2.5 rounded-xl border-2 font-semibold text-sm text-slate-800 dark:text-white bg-white dark:bg-slate-800 transition ${
+                deleteConfirmText.length === 0
+                  ? 'border-slate-200 dark:border-slate-700'
+                  : deleteConfirmText.trim().toLowerCase() === (deleteModal.member.displayName || '').trim().toLowerCase()
+                  ? 'border-emerald-500'
+                  : 'border-rose-300'
+              }`}
+            />
+
+            <div className="flex gap-2 pt-4 mt-3 border-t border-slate-100 dark:border-slate-700">
+              <button
+                type="button"
+                disabled={deletingStudent}
+                onClick={closeDeleteStudentModal}
+                className="flex-1 py-2.5 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40">
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDeleteStudent}
+                disabled={
+                  deletingStudent ||
+                  deleteConfirmText.trim().toLowerCase() !== (deleteModal.member.displayName || '').trim().toLowerCase()
+                }
+                className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs shadow-sm disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-1.5">
+                <Trash2 className="w-3.5 h-3.5" />
+                {deletingStudent ? 'Menghapus...' : 'Ya, Hapus Siswa'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

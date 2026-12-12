@@ -345,7 +345,15 @@ export const ManageStudentModule: React.FC<ManageStudentModuleProps> = ({ onNavi
     }
   };
 
+  const isProtectedStudentTarget = (s: UserProfile) =>
+    s.uid === user?.uid ||
+    ['Guru Pengampu', 'Guru Pembina', 'Admin', 'Super Admin'].includes(s.role);
+
   const handleDeleteStudent = (s: UserProfile) => {
+    if (isProtectedStudentTarget(s)) {
+      showToast('Akun guru, admin, atau akun sendiri tidak dapat dihapus dari menu ini.', 'warning');
+      return;
+    }
     setSelectedStudent(s);
     setDeleteConfirmText('');
     setShowDeleteConfirm(true);
@@ -353,6 +361,11 @@ export const ManageStudentModule: React.FC<ManageStudentModuleProps> = ({ onNavi
 
   const handleConfirmDeleteStudent = async () => {
     if (!selectedStudent || !user) return;
+
+    if (isProtectedStudentTarget(selectedStudent)) {
+      showToast('Akun ini dilindungi dan tidak dapat dihapus.', 'error');
+      return;
+    }
 
     if (deleteConfirmText.trim().toLowerCase() !== selectedStudent.displayName.trim().toLowerCase()) {
       showToast('Nama tidak cocok.', 'error');
@@ -364,14 +377,16 @@ export const ManageStudentModule: React.FC<ManageStudentModuleProps> = ({ onNavi
       await deleteDoc(doc(db, 'users', selectedStudent.uid));
       try { await deleteDoc(doc(db, 'userCredentials', selectedStudent.uid)); } catch { /* ignore */ }
 
-      await recordAuditLog({
-        userId: user.uid, userName: user.displayName, role: user.role,
-        action: 'DELETE', targetType: 'User', targetId: selectedStudent.uid,
-        details: `Hapus profil siswa: ${selectedStudent.displayName}`,
-      });
+      try {
+        await recordAuditLog({
+          userId: user.uid, userName: user.displayName, role: user.role,
+          action: 'DELETE', targetType: 'User', targetId: selectedStudent.uid,
+          details: `Hapus profil siswa: ${selectedStudent.displayName} (${selectedStudent.email})`,
+        });
+      } catch { /* ignore */ }
 
       invalidateUsersCache(activeClass?.id);
-      showToast(`Profil ${selectedStudent.displayName} dihapus.`, 'info');
+      showToast(`Siswa ${selectedStudent.displayName} berhasil dihapus.`, 'info');
       setShowDeleteConfirm(false);
       setSelectedStudent(null);
       setDeleteConfirmText('');
@@ -830,9 +845,9 @@ export const ManageStudentModule: React.FC<ManageStudentModuleProps> = ({ onNavi
                           </button>
 
                           <button onClick={() => handleDeleteStudent(s)}
-                            className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-500/20 transition"
-                            title="Hapus">
-                            <Trash2 className="w-3.5 h-3.5" />
+                            className="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 dark:bg-rose-500/20 dark:hover:bg-rose-500/30 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-500/40 text-[11px] font-bold transition flex items-center gap-1"
+                            title="Hapus Siswa">
+                            <Trash2 className="w-3 h-3" /> Hapus
                           </button>
                         </div>
                       </td>
@@ -1179,14 +1194,9 @@ export const ManageStudentModule: React.FC<ManageStudentModuleProps> = ({ onNavi
                 <>
                   <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 flex items-start gap-2.5">
                     <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-                    <div className="text-[11px] text-amber-900 dark:text-amber-200 leading-relaxed space-y-1.5">
-                      <p>{pwdChangeModal.errorMessage}</p>
-                      {pwdChangeModal.adminNotConfigured && (
-                        <p className="text-[10px] text-amber-800 dark:text-amber-300/90 border-t border-amber-200/80 dark:border-amber-500/30 pt-1.5">
-                          Info: Agar guru bisa langsung menimpa password siswa di Firebase Auth + Firestore tanpa menunggu Gmail meski password lama lupa/berbeda, pastikan izin Firebase Admin (IAM) proyek sudah diberikan ke server aplikasi.
-                        </p>
-                      )}
-                    </div>
+                    <p className="text-[11px] text-amber-900 dark:text-amber-200 leading-relaxed">
+                      {pwdChangeModal.errorMessage}
+                    </p>
                   </div>
 
                   <div>
@@ -1484,22 +1494,45 @@ export const ManageStudentModule: React.FC<ManageStudentModuleProps> = ({ onNavi
 
       {/* MODAL HAPUS */}
       {showDeleteConfirm && selectedStudent && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center p-3 sm:p-6 bg-slate-950/80 backdrop-blur-sm">
-          <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border-2 border-rose-200 dark:border-rose-500/40 p-6">
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-3 sm:p-6 bg-slate-950/80 backdrop-blur-sm overflow-y-auto">
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border-2 border-rose-200 dark:border-rose-500/40 p-6 my-auto">
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-base font-extrabold text-rose-900 dark:text-rose-300 flex items-center gap-2">
                 <Trash2 className="w-5 h-5 text-rose-500" />
-                Hapus Siswa?
+                Konfirmasi Hapus Siswa
               </h3>
-              <button onClick={() => { setShowDeleteConfirm(false); setDeleteConfirmText(''); }}
-                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800">
+              <button
+                type="button"
+                disabled={deletingStudent}
+                onClick={() => { setShowDeleteConfirm(false); setDeleteConfirmText(''); }}
+                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40">
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 mb-3">
-              <p className="text-xs text-rose-900 dark:text-rose-200 font-bold">
-                Tindakan ini tidak bisa dibatalkan.
+            <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 space-y-1.5 text-xs mb-3">
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500 dark:text-slate-400">Nama:</span>
+                <span className="font-bold text-slate-900 dark:text-white text-right">{selectedStudent.displayName}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500 dark:text-slate-400">Email:</span>
+                <span className="font-mono font-semibold text-slate-700 dark:text-slate-200 truncate max-w-[210px]">{selectedStudent.email || '-'}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500 dark:text-slate-400">Peran:</span>
+                <span className="font-bold text-slate-800 dark:text-slate-200">{selectedStudent.role}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500 dark:text-slate-400">Kelas:</span>
+                <span className="font-bold text-slate-800 dark:text-slate-200">{selectedStudent.className || activeClass?.name || '-'}</span>
+              </div>
+            </div>
+
+            <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 mb-3 flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+              <p className="text-xs text-rose-900 dark:text-rose-200 leading-relaxed">
+                Profil siswa dan akses kelas di Firestore akan dihapus permanen. <strong>Tindakan ini tidak bisa dibatalkan.</strong>
               </p>
             </div>
 
@@ -1524,18 +1557,21 @@ export const ManageStudentModule: React.FC<ManageStudentModuleProps> = ({ onNavi
               }`}
             />
 
-            <div className="flex gap-2 pt-4 mt-2 border-t border-slate-100 dark:border-slate-700">
+            <div className="flex gap-2 pt-4 mt-3 border-t border-slate-100 dark:border-slate-700">
               <button
+                type="button"
+                disabled={deletingStudent}
                 onClick={() => { setShowDeleteConfirm(false); setDeleteConfirmText(''); }}
-                className="flex-1 py-2.5 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800">
+                className="flex-1 py-2.5 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40">
                 Batal
               </button>
               <button
+                type="button"
                 onClick={handleConfirmDeleteStudent}
                 disabled={deletingStudent || deleteConfirmText.trim().toLowerCase() !== selectedStudent.displayName.trim().toLowerCase()}
-                className="flex-1 py-2.5 rounded-xl bg-rose-500 hover:bg-rose-600 text-white font-bold text-xs shadow-sm disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-1.5">
+                className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs shadow-sm disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-1.5">
                 <Trash2 className="w-3.5 h-3.5" />
-                {deletingStudent ? 'Menghapus...' : 'Hapus'}
+                {deletingStudent ? 'Menghapus...' : 'Ya, Hapus Siswa'}
               </button>
             </div>
           </div>

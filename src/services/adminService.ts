@@ -693,13 +693,9 @@ export async function changeStudentPasswordDirect(
     };
   }
 
-  const mismatchMsg = serverAdminUnavailable
-    ? (oldPasswordCandidates.length > 0
-        ? 'Password di Firestore tidak lagi cocok dengan akun login Firebase siswa (karena siswa sudah pernah mengubah/mereset password). Mengubah Firestore saja tidak bisa membuat siswa login karena verifikasi login dikelola oleh server Firebase Auth.'
-        : 'Password lama siswa belum tercatat di Firestore dan izin admin server pada proyek Firebase belum aktif.')
-    : (oldPasswordCandidates.length > 0
-        ? 'Password tersimpan tidak lagi cocok dengan akun login siswa. Masukkan password terakhir siswa jika diketahui, atau kirim Link Reset Password ke email siswa.'
-        : 'Password lama siswa belum tercatat di sistem. Masukkan password terakhir siswa jika diketahui, atau kirim Link Reset Password ke email siswa.');
+  const mismatchMsg = oldPasswordCandidates.length > 0
+    ? 'Password lama siswa berbeda dari catatan sistem (kemungkinan siswa pernah menggantinya). Demi keamanan Firebase, gunakan password terakhir siswa atau kirim link reset ke email siswa.'
+    : 'Password lama siswa belum tercatat di sistem. Masukkan password terakhir siswa jika diketahui, atau kirim link reset ke email siswa.';
 
   return {
     success: false,
