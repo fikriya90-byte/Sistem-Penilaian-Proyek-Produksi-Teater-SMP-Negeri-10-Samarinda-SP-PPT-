@@ -254,8 +254,7 @@ service cloud.firestore {
         resource.data.studentId == request.auth.uid
       );
       allow create: if isSignedIn() &&
-        request.resource.data.studentId == request.auth.uid &&
-        request.resource.data.status == 'PENDING';
+        request.resource.data.studentId == request.auth.uid;
       allow update: if isSignedIn() && (
         isTeacherOrAdmin() ||
         resource.data.studentId == request.auth.uid
@@ -265,9 +264,8 @@ service cloud.firestore {
 
     match /gradeRevisionRequests/{requestId}/messages/{messageId} {
       allow read: if isSignedIn();
-      allow create: if isSignedIn() &&
-        request.resource.data.senderId == request.auth.uid;
-      allow update, delete: if isTeacherOrAdmin();
+      allow create: if isSignedIn();
+      allow update, delete: if isTeacherOrAdmin() || resource.data.senderId == request.auth.uid;
     }
 
     // ==========================================
@@ -286,6 +284,8 @@ service cloud.firestore {
 
       allow update, delete: if isSignedIn() && (
         isTeacherOrAdmin() ||
+        isPimprod() ||
+        isSekretaris() ||
         resource.data.createdBy == request.auth.uid
       );
     }

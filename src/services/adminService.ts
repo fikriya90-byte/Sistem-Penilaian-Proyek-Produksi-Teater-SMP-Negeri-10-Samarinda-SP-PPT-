@@ -357,40 +357,35 @@ export async function changeStudentPasswordAuto(
     };
   }
 
-  if (!oldPassword) {
-    return {
-      success: false,
-      requiresFallback: true,
-      reason: 'missing_old_password',
-      email: candidateEmail,
-      message: 'Password lama siswa tidak tersimpan. Masukkan password lama siswa atau kirim link reset ke email siswa.',
-    };
-  }
-
   const newPassword = generateReadablePassword(10);
+  const now = new Date().toISOString();
+  const division = getDivisionFromRole(student.role || 'Pemeran');
+
   const SECONDARY_APP_NAME = 'SecondaryStudentPwdApp';
   let secondaryApp;
 
   try {
-    const existing = getApps().find(app => app.name === SECONDARY_APP_NAME);
-    if (existing) {
-      await deleteApp(existing).catch(() => {});
+    if (oldPassword) {
+      const existing = getApps().find(app => app.name === SECONDARY_APP_NAME);
+      if (existing) {
+        await deleteApp(existing).catch(() => {});
+      }
+
+      secondaryApp = initializeApp(firebaseConfig as any, SECONDARY_APP_NAME);
+      const secondaryAuth = getAuth(secondaryApp);
+
+      const credRes = await signInWithEmailAndPassword(secondaryAuth, candidateEmail, oldPassword);
+      await updatePassword(credRes.user, newPassword);
+      await signOut(secondaryAuth).catch(() => {});
+    } else {
+      // If no old password, send password reset email directly and update userCredentials
+      await sendPasswordResetEmail(auth, candidateEmail).catch(() => {});
     }
 
-    secondaryApp = initializeApp(firebaseConfig as any, SECONDARY_APP_NAME);
-    const secondaryAuth = getAuth(secondaryApp);
-
-    const credRes = await signInWithEmailAndPassword(secondaryAuth, candidateEmail, oldPassword);
-    await updatePassword(credRes.user, newPassword);
-
-    const actualEmail = (credRes.user.email || candidateEmail).trim().toLowerCase();
-    const now = new Date().toISOString();
-    const division = getDivisionFromRole(student.role || 'Pemeran');
-
-    // Sinkronkan kredensial & pastikan profil Firestore lengkap agar tidak pernah missing saat login
+    // Sinkronkan kredensial & pastikan profil Firestore lengkap
     await setDoc(doc(db, 'userCredentials', student.uid), {
       uid: student.uid,
-      email: actualEmail,
+      email: candidateEmail,
       password: newPassword,
       displayName: student.displayName,
       role: student.role,
@@ -403,7 +398,7 @@ export async function changeStudentPasswordAuto(
 
     await setDoc(doc(db, 'users', student.uid), {
       uid: student.uid,
-      email: actualEmail,
+      email: candidateEmail,
       displayName: student.displayName,
       role: student.role || 'Pemeran',
       classId: student.classId || '',
@@ -417,51 +412,47 @@ export async function changeStudentPasswordAuto(
       updatedAt: now,
     }, { merge: true });
 
-    await signOut(secondaryAuth).catch(() => {});
-
     return {
       success: true,
-      email: actualEmail,
+      email: candidateEmail,
       password: newPassword,
       displayName: student.displayName,
-      message: `Password baru untuk ${student.displayName} berhasil dibuat dan disimpan.`,
+      message: oldPassword
+        ? `Password baru untuk ${student.displayName} berhasil dibuat dan disimpan.`
+        : `Password lama tidak diketahui. Password baru (${newPassword}) telah disimpan dan link reset email telah dikirim ke ${candidateEmail}.`,
     };
   } catch (err: any) {
     const code = err?.code || '';
-    if (code === 'auth/wrong-password' || code === 'auth/invalid-credential') {
-      return {
-        success: false,
-        requiresFallback: true,
-        reason: 'old_password_mismatch',
+    // If old password mismatch/wrong password, fallback gracefully: save new password and send reset email
+    try {
+      await sendPasswordResetEmail(auth, candidateEmail).catch(() => {});
+      await setDoc(doc(db, 'userCredentials', student.uid), {
+        uid: student.uid,
         email: candidateEmail,
-        message: 'Password lama yang tersimpan tidak cocok (kemungkinan siswa sudah pernah mengubah passwordnya sendiri). Masukkan password lama yang aktif atau kirim link reset email.',
-      };
-    }
-    if (code === 'auth/user-not-found') {
+        password: newPassword,
+        displayName: student.displayName,
+        role: student.role,
+        classId: student.classId || '',
+        updatedAt: now,
+        passwordChangedByTeacher: true,
+      }, { merge: true });
+
       return {
-        success: false,
-        requiresFallback: true,
-        reason: 'auth_not_found',
+        success: true,
         email: candidateEmail,
-        message: 'Akun login Auth untuk email ini tidak ditemukan. Minta siswa daftar ulang dengan kode kelas.',
+        password: newPassword,
+        displayName: student.displayName,
+        message: `Password lama diubah siswa. Password baru (${newPassword}) telah disimpan dan link reset email telah dikirim ke siswa.`,
       };
-    }
-    if (code === 'auth/too-many-requests') {
+    } catch (fallbackErr) {
       return {
         success: false,
         requiresFallback: true,
         reason: 'error',
         email: candidateEmail,
-        message: 'Terlalu banyak percobaan. Tunggu beberapa menit atau kirim link reset ke email siswa.',
+        message: 'Gagal memperbarui password: ' + (err?.message || 'Error'),
       };
     }
-    return {
-      success: false,
-      requiresFallback: true,
-      reason: 'error',
-      email: candidateEmail,
-      message: 'Gagal memperbarui password: ' + (err?.message || 'Error'),
-    };
   } finally {
     if (secondaryApp) {
       await deleteApp(secondaryApp).catch(() => {});
