@@ -21,7 +21,7 @@ import {
   notifyTeachers,
   recordAuditLog,
 } from '../services/firestoreService';
-import { doc, increment, getDoc, getDocs, collection, setDoc } from 'firebase/firestore';
+import { doc, increment, getDoc, getDocFromServer, getDocs, collection, setDoc } from 'firebase/firestore';
 import { qUpdateDoc } from './firestoreQueue';
 import { CacheKeys, getCached, isBrowserOnline, setCached } from './offlineCache';
 import { normalizeClassCode } from './draftStore';
@@ -335,12 +335,35 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         );
       } catch { /* non-fatal on restricted environments */ }
 
-      const res = await signInWithEmailAndPassword(auth, clean, pass);
+      let effectivePass = pass;
+      let res;
+      try {
+        res = await signInWithEmailAndPassword(auth, clean, pass);
+      } catch (firstSignInErr: any) {
+        const firstCode = firstSignInErr?.code || '';
+        const sanitizedPass = pass.replace(/[\u200B-\u200D\uFEFF\r\n]/g, '').trim();
+        if (
+          (firstCode === 'auth/wrong-password' || firstCode === 'auth/invalid-credential') &&
+          sanitizedPass.length >= 6 &&
+          sanitizedPass !== pass
+        ) {
+          res = await signInWithEmailAndPassword(auth, clean, sanitizedPass);
+          effectivePass = sanitizedPass;
+        } else {
+          throw firstSignInErr;
+        }
+      }
 
       let profile: UserProfile | null = null;
       let fetchFailed = false;
       try {
         profile = await withTimeout(fetchUserProfile(res.user.uid), 10000, 'Timeout memuat profil');
+        if (!profile && isBrowserOnline()) {
+          const serverSnap = await withTimeout(getDocFromServer(doc(db, 'users', res.user.uid)), 8000, 'Timeout baca server');
+          if (serverSnap.exists()) {
+            profile = { ...(serverSnap.data() as UserProfile), uid: serverSnap.id };
+          }
+        }
       } catch (firstErr) {
         try {
           profile = await withTimeout(fetchUserProfile(res.user.uid), 10000, 'Timeout memuat profil (ulang)');
@@ -440,17 +463,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       // Sinkronkan password & metadata kelas terbaru siswa di userCredentials (jika siswa reset via email)
       if (!isGuruRole && !isAdminRoleCheck) {
-        setDoc(doc(db, 'userCredentials', profile.uid), {
+        const nowIso = new Date().toISOString();
+        const syncCred = setDoc(doc(db, 'userCredentials', profile.uid), {
           uid: profile.uid,
           email: authEmail,
-          password: pass,
+          password: effectivePass,
+          previousPassword: null,
+          passwordOutOfSync: false,
+          passwordSyncedAt: nowIso,
           displayName: profile.displayName,
           role: profile.role,
           classId: profile.classId || '',
           className: profile.className || '',
           phone: profile.phone || '',
-          updatedAt: new Date().toISOString(),
+          updatedAt: nowIso,
         }, { merge: true }).catch(() => {});
+        await Promise.race([syncCred, new Promise<void>(resolve => setTimeout(resolve, 2500))]);
       }
 
       try {

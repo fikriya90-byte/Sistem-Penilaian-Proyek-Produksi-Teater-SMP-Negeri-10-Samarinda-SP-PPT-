@@ -18,7 +18,12 @@ import { db } from '../../core/firebase';
 import { recordAuditLog, fetchUsersByClass, invalidateUsersCache } from '../../services/firestoreService';
 import { getDivisionFromRole } from '../../core/constants';
 import { PhotoUploadModal } from '../common/PhotoUploadModal';
-import { resetStudentPassword, getUserCredentials, changeStudentPasswordAuto } from '../../services/adminService';
+import {
+  resetStudentPassword,
+  getUserCredentials,
+  changeStudentPasswordDirect,
+  generateReadablePassword,
+} from '../../services/adminService';
 
 interface ManageStudentModuleProps {
   onNavigate?: (m: string) => void;
@@ -106,6 +111,7 @@ interface CredentialModalState {
   email?: string;
   password?: string;
   displayName?: string;
+  passwordOutOfSync?: boolean;
   message?: string;
 }
 
@@ -153,6 +159,7 @@ export const ManageStudentModule: React.FC<ManageStudentModuleProps> = ({ onNavi
     errorMessage?: string;
     requiresFallback?: boolean;
   }>({ open: false, student: null, loading: false, success: false });
+  const [targetNewPwd, setTargetNewPwd] = useState('');
   const [manualOldPwd, setManualOldPwd] = useState('');
   const [showNewPwdInModal, setShowNewPwdInModal] = useState(true);
 
@@ -411,6 +418,7 @@ export const ManageStudentModule: React.FC<ManageStudentModuleProps> = ({ onNavi
 
   const openChangePasswordModal = (s: UserProfile) => {
     setCredModal({ open: false, student: null, loading: false, success: false });
+    setTargetNewPwd(generateReadablePassword(8));
     setManualOldPwd('');
     setShowNewPwdInModal(true);
     setCopiedField(null);
@@ -425,13 +433,27 @@ export const ManageStudentModule: React.FC<ManageStudentModuleProps> = ({ onNavi
 
   const closePwdChangeModal = () => {
     setPwdChangeModal({ open: false, student: null, loading: false, success: false });
+    setTargetNewPwd('');
     setManualOldPwd('');
     setCopiedField(null);
   };
 
-  const handleGenerateNewStudentPassword = async (manualOld?: string) => {
+  const handleGenerateNewStudentPassword = async (
+    manualOld?: string,
+    sendResetEmailOnMismatch = false
+  ) => {
     const student = pwdChangeModal.student;
     if (!student) return;
+
+    const cleanNew = targetNewPwd.replace(/[\u200B-\u200D\uFEFF\r\n]/g, '').trim();
+    if (!sendResetEmailOnMismatch && cleanNew.length < 6) {
+      setPwdChangeModal(prev => ({
+        ...prev,
+        errorMessage: 'Password baru minimal 6 karakter.',
+      }));
+      showToast('Password baru minimal 6 karakter.', 'warning');
+      return;
+    }
 
     setPwdChangeModal(prev => ({
       ...prev,
@@ -440,7 +462,11 @@ export const ManageStudentModule: React.FC<ManageStudentModuleProps> = ({ onNavi
     }));
 
     try {
-      const res = await changeStudentPasswordAuto(student, manualOld);
+      const res = await changeStudentPasswordDirect(student, {
+        customNewPassword: sendResetEmailOnMismatch ? undefined : cleanNew,
+        manualOldPassword: manualOld,
+        sendResetEmailOnMismatch,
+      });
       if (res.success && res.mode === 'direct' && res.password) {
         setPwdChangeModal(prev => ({
           ...prev,
@@ -462,7 +488,7 @@ export const ManageStudentModule: React.FC<ManageStudentModuleProps> = ({ onNavi
               action: 'UPDATE',
               targetType: 'ChangeStudentPassword',
               targetId: student.uid,
-              details: `Buat password acak baru untuk siswa: ${student.displayName}`,
+              details: `Ubah password siswa: ${student.displayName}`,
             });
           } catch { /* non-fatal */ }
         }
@@ -474,7 +500,7 @@ export const ManageStudentModule: React.FC<ManageStudentModuleProps> = ({ onNavi
             userId: student.uid,
             classId: activeClass?.id || student.classId || '',
             title: 'Password Akun Diperbarui Guru',
-            message: 'Guru membuatkan password baru untuk akun Anda. Minta password baru dari Guru dan segera ubah di Pengaturan.',
+            message: 'Guru membuatkan password baru untuk akun Anda. Minta password baru dari Guru dan segera ubah di Pengaturan jika diperlukan.',
             category: 'Sistem',
             read: false,
             link: 'pengaturan',
@@ -483,7 +509,7 @@ export const ManageStudentModule: React.FC<ManageStudentModuleProps> = ({ onNavi
         } catch { /* non-fatal */ }
 
         invalidateUsersCache(activeClass?.id);
-        showToast(`Password baru untuk ${student.displayName} berhasil disimpan di Firebase Auth!`, 'success');
+        showToast(`Password baru untuk ${student.displayName} berhasil disimpan dan siap dipakai login!`, 'success');
       } else if (res.success && res.mode === 'reset_email') {
         setPwdChangeModal(prev => ({
           ...prev,
@@ -533,6 +559,7 @@ export const ManageStudentModule: React.FC<ManageStudentModuleProps> = ({ onNavi
           email: res.email || s.email,
           password: res.password,
           displayName: res.displayName || s.displayName,
+          passwordOutOfSync: !!res.passwordOutOfSync,
         });
 
         if (user) {
@@ -904,13 +931,26 @@ export const ManageStudentModule: React.FC<ManageStudentModuleProps> = ({ onNavi
                     )}
                   </div>
 
-                  <div className="p-3 rounded-xl bg-blue-50 dark:bg-blue-500/10 border border-blue-200 dark:border-blue-500/30 flex items-start gap-2">
-                    <Shield className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
-                    <p className="text-[11px] text-blue-900 dark:text-blue-200 leading-relaxed">
-                      <strong>Saran:</strong> Minta siswa untuk mengganti password setelah login
-                      pertama, agar lebih aman dan mudah diingat.
-                    </p>
-                  </div>
+                  {credModal.passwordOutOfSync ? (
+                    <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-300 dark:border-rose-500/40 flex items-start gap-2.5">
+                      <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+                      <div className="text-[11px] text-rose-900 dark:text-rose-200 leading-relaxed space-y-1">
+                        <p className="font-bold">Password Tersimpan Sudah Tidak Sinkron</p>
+                        <p>
+                          Siswa kemungkinan pernah mengganti/mereset password lewat email. Gunakan tombol{' '}
+                          <strong>Kirim Link Reset Resmi</strong> atau <strong>Ubah Password</strong> di bawah agar siswa bisa login.
+                        </p>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="p-3 rounded-xl bg-blue-50 dark:bg-blue-500/10 border border-blue-200 dark:border-blue-500/30 flex items-start gap-2">
+                      <Shield className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
+                      <p className="text-[11px] text-blue-900 dark:text-blue-200 leading-relaxed">
+                        <strong>Saran:</strong> Minta siswa untuk mengganti password setelah login
+                        pertama, agar lebih aman dan mudah diingat.
+                      </p>
+                    </div>
+                  )}
 
                   <div className="space-y-2 pt-1 border-t border-slate-100 dark:border-slate-800">
                     <button
@@ -926,17 +966,19 @@ export const ManageStudentModule: React.FC<ManageStudentModuleProps> = ({ onNavi
                       {resettingId === credModal.student.uid ? 'Mengirim link...' : 'Kirim Link Reset Resmi ke Email Siswa'}
                     </button>
 
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const text = `Halo ${credModal.student?.displayName}, ini info akun teater kamu:\nEmail: ${credModal.email}\nPassword: ${credModal.password}\n\nJika password tersebut tidak bisa digunakan login, silakan gunakan fitur "Lupa Password?" pada halaman login atau periksa inbox email untuk mereset kata sandi.`;
-                        handleCopy(text, 'Info WA Lengkap');
-                      }}
-                      className="w-full py-2.5 rounded-xl bg-slate-900 dark:bg-slate-700 hover:bg-slate-800 dark:hover:bg-slate-600 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition"
-                    >
-                      {copiedField === 'Info WA Lengkap' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                      Salin Info Login &amp; Panduan WA Siswa
-                    </button>
+                    {!credModal.passwordOutOfSync && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const text = `Halo ${credModal.student?.displayName}, ini info akun teater kamu:\nEmail: ${credModal.email}\nPassword: ${credModal.password}\n\nJika password tersebut tidak bisa digunakan login, silakan gunakan fitur "Lupa Password?" pada halaman login atau periksa inbox email untuk mereset kata sandi.`;
+                          handleCopy(text, 'Info WA Lengkap');
+                        }}
+                        className="w-full py-2.5 rounded-xl bg-slate-900 dark:bg-slate-700 hover:bg-slate-800 dark:hover:bg-slate-600 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition"
+                      >
+                        {copiedField === 'Info WA Lengkap' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                        Salin Info Login &amp; Panduan WA Siswa
+                      </button>
+                    )}
 
                     <button
                       type="button"
@@ -944,7 +986,7 @@ export const ManageStudentModule: React.FC<ManageStudentModuleProps> = ({ onNavi
                       className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-sm transition"
                     >
                       <Sparkles className="w-3.5 h-3.5" />
-                      Coba Buat Password Acak Baru
+                      Ubah / Buat Password Baru
                     </button>
                   </div>
                 </>
@@ -1046,8 +1088,8 @@ export const ManageStudentModule: React.FC<ManageStudentModuleProps> = ({ onNavi
                     <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-300 space-y-1">
                       <p className="font-bold text-[11px]">Langkah Selanjutnya untuk Siswa:</p>
                       <ol className="list-decimal pl-4 text-[11px] space-y-1 text-slate-600 dark:text-slate-400">
-                        <li>Buka aplikasi Gmail atau inbox email siswa</li>
-                        <li>Klik tautan <strong>"Reset Password"</strong> dari Firebase</li>
+                        <li>Buka aplikasi Gmail atau kotak masuk email siswa (cek juga folder Spam/Promosi)</li>
+                        <li>Klik tautan reset kata sandi dari Firebase</li>
                         <li>Ketik kata sandi baru (minimal 6 karakter)</li>
                         <li>Kembali ke aplikasi SP-PPT &amp; login dengan kata sandi baru</li>
                       </ol>
@@ -1056,7 +1098,7 @@ export const ManageStudentModule: React.FC<ManageStudentModuleProps> = ({ onNavi
                     <button
                       type="button"
                       onClick={() => {
-                        const text = `Halo ${pwdChangeModal.student?.displayName}, link reset kata sandi akun SP-PPT kamu sudah dikirim ke email ${pwdChangeModal.email}.\n\nSilakan buka aplikasi Gmail/email kamu, klik tautan "Reset Password" dari Firebase, masukkan kata sandi baru Anda, lalu login kembali di aplikasi SP-PPT.`;
+                        const text = `Halo ${pwdChangeModal.student?.displayName}, link reset kata sandi akun SP-PPT kamu sudah dikirim ke email ${pwdChangeModal.email}.\n\nSilakan buka aplikasi Gmail/email kamu (cek juga folder Spam/Promosi), klik tautan reset dari Firebase, masukkan kata sandi baru Anda (min. 6 karakter), lalu login kembali di aplikasi SP-PPT.`;
                         handleCopy(text, 'Info WA Reset');
                       }}
                       className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition shadow-sm"
@@ -1093,7 +1135,7 @@ export const ManageStudentModule: React.FC<ManageStudentModuleProps> = ({ onNavi
                     <div className="p-3.5 rounded-xl bg-gradient-to-br from-emerald-50 to-teal-50 dark:from-emerald-500/10 dark:to-teal-500/10 border-2 border-emerald-300 dark:border-emerald-500/40">
                       <div className="flex items-center justify-between mb-1">
                         <p className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 uppercase flex items-center gap-1">
-                          <Lock className="w-3 h-3" /> Password Baru (Acak)
+                          <Lock className="w-3 h-3" /> Password Baru (Siap Login)
                         </p>
                         <div className="flex items-center gap-1">
                           <button
@@ -1140,13 +1182,36 @@ export const ManageStudentModule: React.FC<ManageStudentModuleProps> = ({ onNavi
 
                   <div>
                     <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      Password Baru yang Diinginkan (min. 6 karakter)
+                    </label>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={targetNewPwd}
+                        onChange={(e) => setTargetNewPwd(e.target.value)}
+                        placeholder="Ketik password baru..."
+                        className="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-mono font-bold text-slate-800 dark:text-white"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setTargetNewPwd(generateReadablePassword(8))}
+                        className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 transition"
+                        title="Buat password acak"
+                      >
+                        Acak
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
                       Masukkan Password Lama Siswa (jika diketahui)
                     </label>
                     <input
                       type="text"
                       value={manualOldPwd}
                       onChange={(e) => setManualOldPwd(e.target.value)}
-                      placeholder="Ketik password lama yang sedang aktif..."
+                      placeholder="Ketik password terakhir yang aktif..."
                       className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-white"
                     />
                   </div>
@@ -1154,26 +1219,21 @@ export const ManageStudentModule: React.FC<ManageStudentModuleProps> = ({ onNavi
                   <div className="space-y-2">
                     <button
                       type="button"
-                      disabled={!manualOldPwd.trim()}
-                      onClick={() => handleGenerateNewStudentPassword(manualOldPwd.trim())}
+                      disabled={!manualOldPwd.trim() || targetNewPwd.trim().length < 6}
+                      onClick={() => handleGenerateNewStudentPassword(manualOldPwd.trim(), false)}
                       className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-1.5 transition"
                     >
                       <Sparkles className="w-3.5 h-3.5" />
-                      Coba Lagi dengan Password Lama
+                      Terapkan Password Baru Sekarang
                     </button>
 
                     <button
                       type="button"
-                      disabled={resettingId === pwdChangeModal.student.uid}
-                      onClick={async () => {
-                        if (!pwdChangeModal.student) return;
-                        await sendResetPasswordEmailDirect(pwdChangeModal.student);
-                        closePwdChangeModal();
-                      }}
-                      className="w-full py-2.5 rounded-xl bg-orange-500 hover:bg-orange-600 text-white font-bold text-xs disabled:opacity-50 flex items-center justify-center gap-1.5 transition"
+                      onClick={() => handleGenerateNewStudentPassword(undefined, true)}
+                      className="w-full py-2.5 rounded-xl bg-orange-500 hover:bg-orange-600 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition"
                     >
                       <Send className="w-3.5 h-3.5" />
-                      {resettingId === pwdChangeModal.student.uid ? 'Mengirim Link...' : 'Kirim Link Reset ke Email Siswa'}
+                      Kirim Link Reset Resmi ke Email Siswa
                     </button>
                   </div>
                 </>
@@ -1181,23 +1241,53 @@ export const ManageStudentModule: React.FC<ManageStudentModuleProps> = ({ onNavi
                 <>
                   <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 space-y-2">
                     <p className="text-xs font-bold text-slate-800 dark:text-white">
-                      Buat Password Acak Otomatis
+                      Ubah Password Login Siswa
                     </p>
                     <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
-                      Sistem akan membuat password acak 10 karakter yang mudah dibaca, memperbarui password login siswa di Firebase Auth, menyimpannya ke daftar kredensial, lalu menampilkannya di sini agar bisa Anda berikan ke siswa.
+                      Anda dapat mengetik password baru sendiri (misal <span className="font-mono font-bold">teater2026</span>) atau menggunakan password acak. Password baru langsung aktif dipakai login oleh siswa.
                     </p>
                     <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
                       Email: {pwdChangeModal.student.email}
                     </p>
                   </div>
 
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      Password Baru (min. 6 karakter)
+                    </label>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={targetNewPwd}
+                        onChange={(e) => setTargetNewPwd(e.target.value)}
+                        placeholder="Ketik password baru untuk siswa..."
+                        className="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-mono font-bold text-slate-800 dark:text-white"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setTargetNewPwd(generateReadablePassword(8))}
+                        className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 transition"
+                        title="Generate password acak"
+                      >
+                        Acak
+                      </button>
+                    </div>
+                  </div>
+
+                  {pwdChangeModal.errorMessage && (
+                    <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 text-[11px] text-rose-800 dark:text-rose-200">
+                      {pwdChangeModal.errorMessage}
+                    </div>
+                  )}
+
                   <button
                     type="button"
+                    disabled={targetNewPwd.trim().length < 6}
                     onClick={() => handleGenerateNewStudentPassword()}
-                    className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-sm transition"
+                    className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-sm transition disabled:opacity-40"
                   >
                     <Sparkles className="w-3.5 h-3.5" />
-                    Buat &amp; Simpan Password Acak
+                    Simpan &amp; Terapkan Password Baru
                   </button>
                 </>
               )}

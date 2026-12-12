@@ -259,12 +259,17 @@ export const SettingsModule: React.FC = () => {
 
       // Sinkronkan ke userCredentials jika ada
       try {
+        const nowIso = new Date().toISOString();
         await setDoc(doc(db, 'userCredentials', user.uid), {
           uid: user.uid,
           email: fbUser.email,
           password: newPwd,
+          previousPassword: null,
+          passwordOutOfSync: false,
+          passwordSyncedAt: nowIso,
+          passwordUpdatedAt: nowIso,
           displayName: user.displayName,
-          updatedAt: new Date().toISOString(),
+          updatedAt: nowIso,
         }, { merge: true });
       } catch { /* non-fatal */ }
 

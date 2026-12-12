@@ -8,6 +8,7 @@ import { Navbar } from './components/common/Navbar';
 import { Sidebar } from './components/common/Sidebar';
 import { LoginModal } from './components/auth/LoginModal';
 import { LoginConfirmModal } from './components/auth/LoginConfirmModal';
+import { ResetPasswordModal } from './components/auth/ResetPasswordModal';
 import { StudentWelcomePage } from './components/welcome/StudentWelcomePage';
 import { DashboardReminder } from './components/common/DashboardReminder';
 import { PageGuide } from './components/common/PageGuide';
@@ -229,6 +230,31 @@ const MainLayout: React.FC = () => {
   const handleEnterClass = (c: any) => { setActiveClass(c); setView('in-class'); setCurrentModule('dashboard'); };
   const handleExitClass = () => { setView('welcome'); setCurrentModule('dashboard'); };
 
+  const [resetOobCode, setResetOobCode] = useState<string | null>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const mode = params.get('mode');
+      const oobCode = params.get('oobCode');
+      if (mode === 'resetPassword' && oobCode) return oobCode;
+    } catch { /* ignore */ }
+    return null;
+  });
+
+  const handleCloseResetModal = useCallback(() => {
+    setResetOobCode(null);
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('mode');
+      url.searchParams.delete('oobCode');
+      url.searchParams.delete('apiKey');
+      url.searchParams.delete('lang');
+      window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+    } catch { /* ignore */ }
+  }, []);
+
+  if (resetOobCode) {
+    return <ResetPasswordModal oobCode={resetOobCode} onClose={handleCloseResetModal} />;
+  }
   if (loading) return <LoadingScreen text="Memuat SP-PPT..." />;
   if (!user) return <LoginModal />;
   if (view === 'in-class' && !activeClass) return <LoadingScreen text="Menyiapkan Kelas Anda..." />;

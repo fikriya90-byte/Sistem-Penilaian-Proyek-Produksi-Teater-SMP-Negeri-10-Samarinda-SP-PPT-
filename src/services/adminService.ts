@@ -1,7 +1,8 @@
 // src/services/adminService.ts
 import { initializeApp, getApps, deleteApp } from 'firebase/app';
 import {
-  getAuth,
+  initializeAuth,
+  inMemoryPersistence,
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
   signOut,
@@ -16,6 +17,76 @@ import { auth, db } from '../core/firebase';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { UserProfile } from '../core/types';
 import { getDivisionFromRole } from '../core/constants';
+
+const EMAIL_FORMAT_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+export async function sendPasswordResetEmailSafe(rawEmail: string): Promise<{
+  success: boolean;
+  email: string;
+  message: string;
+}> {
+  const cleanEmail = String(rawEmail || '').trim().toLowerCase();
+  if (!cleanEmail || !EMAIL_FORMAT_REGEX.test(cleanEmail)) {
+    return {
+      success: false,
+      email: cleanEmail,
+      message: 'Format email tidak valid. Pastikan penulisan email sudah benar.',
+    };
+  }
+
+  try {
+    auth.languageCode = 'id';
+  } catch { /* ignore */ }
+
+  const origin = typeof window !== 'undefined' && window.location?.origin
+    ? window.location.origin
+    : '';
+
+  try {
+    if (origin && /^https?:\/\//i.test(origin)) {
+      try {
+        await sendPasswordResetEmail(auth, cleanEmail, {
+          url: origin,
+          handleCodeInApp: false,
+        });
+      } catch (continueErr: any) {
+        const cCode = continueErr?.code || '';
+        if (
+          cCode === 'auth/unauthorized-continue-uri' ||
+          cCode === 'auth/invalid-continue-uri' ||
+          cCode === 'auth/missing-continue-uri'
+        ) {
+          await sendPasswordResetEmail(auth, cleanEmail);
+        } else {
+          throw continueErr;
+        }
+      }
+    } else {
+      await sendPasswordResetEmail(auth, cleanEmail);
+    }
+
+    return {
+      success: true,
+      email: cleanEmail,
+      message: `Link reset password telah dikirim ke ${cleanEmail}. Cek Inbox atau folder Spam/Promosi.`,
+    };
+  } catch (err: any) {
+    const code = err?.code || '';
+    let message = 'Gagal mengirim link reset password.';
+    if (code === 'auth/user-not-found') {
+      message = 'Email ini belum terdaftar di sistem autentikasi. Periksa kembali penulisan email.';
+    } else if (code === 'auth/invalid-email') {
+      message = 'Format email tidak valid.';
+    } else if (code === 'auth/too-many-requests') {
+      message = 'Terlalu banyak permintaan reset. Silakan tunggu beberapa menit lalu coba lagi.';
+    } else if (code === 'auth/network-request-failed') {
+      message = 'Koneksi internet bermasalah. Periksa jaringan Anda lalu coba lagi.';
+    } else if (err?.message) {
+      message = err.message;
+    }
+    return { success: false, email: cleanEmail, message };
+  }
+}
 
 // =====================================================
 // 1. BUAT AKUN GURU PENGAMPU BARU
@@ -48,7 +119,7 @@ export async function createTeacherAccount(data: {
     }
 
     secondaryApp = initializeApp(firebaseConfig as any, SECONDARY_APP_NAME);
-    const secondaryAuth = getAuth(secondaryApp);
+    const secondaryAuth = initializeAuth(secondaryApp, { persistence: inMemoryPersistence });
 
     const res = await createUserWithEmailAndPassword(
       secondaryAuth,
@@ -87,6 +158,7 @@ export async function createTeacherAccount(data: {
         displayName: data.displayName.trim(),
         role: 'Guru Pengampu',
         classIds: data.classIds,
+        passwordOutOfSync: false,
         createdAt: new Date().toISOString(),
       });
     } catch (_) { /* non-fatal */ }
@@ -128,41 +200,22 @@ export async function createTeacherAccount(data: {
 // 2. RESET PASSWORD VIA EMAIL
 // =====================================================
 export async function sendPasswordReset(email: string): Promise<{ success: boolean; message: string }> {
-  try {
-    await sendPasswordResetEmail(auth, email.trim().toLowerCase());
-    return { success: true, message: `Link reset password dikirim ke ${email}` };
-  } catch (err: any) {
-    const code = err?.code || '';
-    let message = 'Gagal mengirim reset password.';
-    if (code === 'auth/user-not-found') message = 'Email tidak terdaftar di sistem.';
-    else if (code === 'auth/invalid-email') message = 'Format email tidak valid.';
-    else if (code === 'auth/too-many-requests') message = 'Terlalu banyak permintaan. Coba lagi nanti.';
-    else if (code === 'auth/network-request-failed') message = 'Koneksi internet bermasalah.';
-    else message = err?.message || message;
-    return { success: false, message };
-  }
+  const res = await sendPasswordResetEmailSafe(email);
+  return { success: res.success, message: res.message };
 }
 
 // =====================================================
 // 3. RESET PASSWORD SISWA (dari Guru)
 // =====================================================
 export async function resetStudentPassword(email: string): Promise<{ success: boolean; message: string }> {
-  try {
-    await sendPasswordResetEmail(auth, email.trim().toLowerCase());
+  const res = await sendPasswordResetEmailSafe(email);
+  if (res.success) {
     return {
       success: true,
-      message: `Link reset password terkirim ke ${email}. Minta siswa cek inbox & klik link untuk buat password baru.`,
+      message: `Link reset password terkirim ke ${res.email}. Minta siswa cek Inbox atau folder Spam/Promosi & klik tautan untuk buat password baru.`,
     };
-  } catch (err: any) {
-    const code = err?.code || '';
-    let message = 'Gagal mengirim reset.';
-    if (code === 'auth/user-not-found') message = 'Email siswa tidak terdaftar di Firebase Auth.';
-    else if (code === 'auth/invalid-email') message = 'Format email tidak valid.';
-    else if (code === 'auth/too-many-requests') message = 'Terlalu banyak permintaan. Coba lagi nanti.';
-    else if (code === 'auth/network-request-failed') message = 'Koneksi internet bermasalah.';
-    else message = err?.message || message;
-    return { success: false, message };
   }
+  return { success: false, message: res.message };
 }
 
 // =====================================================
@@ -283,6 +336,8 @@ export async function getUserCredentials(uid: string): Promise<{
   password?: string;
   email?: string;
   displayName?: string;
+  passwordOutOfSync?: boolean;
+  passwordUpdatedAt?: string;
   message: string;
 }> {
   try {
@@ -296,6 +351,8 @@ export async function getUserCredentials(uid: string): Promise<{
       password: data.password,
       email: data.email,
       displayName: data.displayName,
+      passwordOutOfSync: !!data.passwordOutOfSync,
+      passwordUpdatedAt: data.passwordUpdatedAt || data.updatedAt,
       message: 'OK',
     };
   } catch (err: any) {
@@ -304,9 +361,9 @@ export async function getUserCredentials(uid: string): Promise<{
 }
 
 // =====================================================
-// 8. GANTI PASSWORD SISWA OTOMATIS (ACAK -> SIMPAN -> TAMPILKAN)
+// 8. GANTI PASSWORD SISWA LANGSUNG (CUSTOM ATAU ACAK)
 // =====================================================
-export function generateReadablePassword(length = 10): string {
+export function generateReadablePassword(length = 8): string {
   const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
   const lower = 'abcdefghjkmnpqrstuvwxyz';
   const digits = '23456789';
@@ -330,13 +387,17 @@ export interface ChangeStudentPasswordResult {
   password?: string;
   displayName?: string;
   requiresFallback?: boolean;
-  reason?: 'missing_old_password' | 'old_password_mismatch' | 'auth_not_found' | 'error';
+  reason?: 'missing_old_password' | 'old_password_mismatch' | 'auth_not_found' | 'too_many_requests' | 'error';
   message: string;
 }
 
-export async function changeStudentPasswordAuto(
+export async function changeStudentPasswordDirect(
   student: UserProfile,
-  manualOldPassword?: string
+  options?: {
+    customNewPassword?: string;
+    manualOldPassword?: string;
+    sendResetEmailOnMismatch?: boolean;
+  }
 ): Promise<ChangeStudentPasswordResult> {
   let credData: any = null;
   try {
@@ -347,79 +408,137 @@ export async function changeStudentPasswordAuto(
   }
 
   const candidateEmail = String(credData?.email || student.email || '').trim().toLowerCase();
-  const oldPassword = String(manualOldPassword || credData?.password || '').trim();
-
-  if (!candidateEmail) {
+  if (!candidateEmail || !EMAIL_FORMAT_REGEX.test(candidateEmail)) {
     return {
       success: false,
-      requiresFallback: true,
+      requiresFallback: false,
       reason: 'error',
-      message: 'Email siswa tidak ditemukan.',
+      message: 'Email siswa tidak valid atau belum terdaftar.',
     };
   }
 
-  const newPassword = generateReadablePassword(10);
+  const cleanCustomNew = options?.customNewPassword !== undefined
+    ? String(options.customNewPassword).replace(/[\u200B-\u200D\uFEFF\r\n]/g, '').trim()
+    : '';
+
+  if (options?.customNewPassword !== undefined && cleanCustomNew.length < 6) {
+    return {
+      success: false,
+      reason: 'error',
+      email: candidateEmail,
+      message: 'Password baru minimal 6 karakter.',
+    };
+  }
+
+  const newPassword = cleanCustomNew || generateReadablePassword(8);
   const now = new Date().toISOString();
   const division = getDivisionFromRole(student.role || 'Pemeran');
 
-  const SECONDARY_APP_NAME = 'SecondaryStudentPwdApp';
-  let secondaryApp;
+  // Kumpulkan kandidat password lama yang mungkin masih aktif di Firebase Auth
+  const rawCandidates = [
+    options?.manualOldPassword,
+    options?.manualOldPassword?.trim(),
+    credData?.password,
+    typeof credData?.password === 'string' ? credData.password.trim() : undefined,
+    credData?.previousPassword,
+  ];
+  const oldPasswordCandidates: string[] = [];
+  for (const cand of rawCandidates) {
+    if (typeof cand === 'string' && cand.length > 0 && !oldPasswordCandidates.includes(cand)) {
+      oldPasswordCandidates.push(cand);
+    }
+  }
 
-  // Coba ubah langsung jika password lama tersedia
-  if (oldPassword) {
+  if (oldPasswordCandidates.length > 0) {
+    const SECONDARY_APP_NAME = `SecondaryStudentPwdApp_${Date.now()}`;
+    let secondaryApp;
+    let lastAuthCode = '';
+
     try {
-      const existing = getApps().find(app => app.name === SECONDARY_APP_NAME);
-      if (existing) {
-        await deleteApp(existing).catch(() => {});
+      secondaryApp = initializeApp(firebaseConfig as any, SECONDARY_APP_NAME);
+      const secondaryAuth = initializeAuth(secondaryApp, { persistence: inMemoryPersistence });
+
+      let signedInUser: any = null;
+      for (const oldPass of oldPasswordCandidates) {
+        try {
+          const credRes = await signInWithEmailAndPassword(secondaryAuth, candidateEmail, oldPass);
+          signedInUser = credRes.user;
+          break;
+        } catch (signInErr: any) {
+          lastAuthCode = signInErr?.code || '';
+          if (lastAuthCode === 'auth/too-many-requests' || lastAuthCode === 'auth/network-request-failed') {
+            throw signInErr;
+          }
+        }
       }
 
-      secondaryApp = initializeApp(firebaseConfig as any, SECONDARY_APP_NAME);
-      const secondaryAuth = getAuth(secondaryApp);
+      if (signedInUser) {
+        await updatePassword(signedInUser, newPassword);
+        await signOut(secondaryAuth).catch(() => {});
 
-      const credRes = await signInWithEmailAndPassword(secondaryAuth, candidateEmail, oldPassword);
-      await updatePassword(credRes.user, newPassword);
-      await signOut(secondaryAuth).catch(() => {});
+        // Berhasil diubah langsung di Firebase Auth -> Simpan password terverifikasi ke userCredentials
+        await setDoc(doc(db, 'userCredentials', student.uid), {
+          uid: student.uid,
+          email: candidateEmail,
+          password: newPassword,
+          previousPassword: null,
+          passwordOutOfSync: false,
+          passwordChangedByTeacher: true,
+          passwordUpdatedAt: now,
+          displayName: student.displayName,
+          role: student.role,
+          classId: student.classId || '',
+          className: student.className || '',
+          phone: student.phone || '',
+          updatedAt: now,
+        }, { merge: true });
 
-      // Berhasil diubah langsung di Firebase Auth -> Simpan ke userCredentials
-      await setDoc(doc(db, 'userCredentials', student.uid), {
-        uid: student.uid,
-        email: candidateEmail,
-        password: newPassword,
-        displayName: student.displayName,
-        role: student.role,
-        classId: student.classId || '',
-        className: student.className || '',
-        phone: student.phone || '',
-        updatedAt: now,
-        passwordChangedByTeacher: true,
-      }, { merge: true });
+        await setDoc(doc(db, 'users', student.uid), {
+          uid: student.uid,
+          email: candidateEmail,
+          displayName: student.displayName,
+          role: student.role || 'Pemeran',
+          classId: student.classId || '',
+          classIds: Array.isArray(student.classIds) && student.classIds.length > 0
+            ? student.classIds
+            : (student.classId ? [student.classId] : []),
+          className: student.className || '',
+          phone: student.phone || '',
+          ...(division?.id ? { divisionId: student.divisionId || division.id } : {}),
+          ...(division?.name ? { divisionName: student.divisionName || division.name } : {}),
+          updatedAt: now,
+        }, { merge: true }).catch(() => {});
 
-      await setDoc(doc(db, 'users', student.uid), {
-        uid: student.uid,
-        email: candidateEmail,
-        displayName: student.displayName,
-        role: student.role || 'Pemeran',
-        classId: student.classId || '',
-        classIds: Array.isArray(student.classIds) && student.classIds.length > 0
-          ? student.classIds
-          : (student.classId ? [student.classId] : []),
-        className: student.className || '',
-        phone: student.phone || '',
-        ...(division?.id ? { divisionId: student.divisionId || division.id } : {}),
-        ...(division?.name ? { divisionName: student.divisionName || division.name } : {}),
-        updatedAt: now,
-      }, { merge: true });
-
-      return {
-        success: true,
-        mode: 'direct',
-        email: candidateEmail,
-        password: newPassword,
-        displayName: student.displayName,
-        message: `Password baru untuk ${student.displayName} berhasil dibuat dan disimpan di Firebase Auth: ${newPassword}`,
-      };
+        return {
+          success: true,
+          mode: 'direct',
+          email: candidateEmail,
+          password: newPassword,
+          displayName: student.displayName,
+          message: `Password baru untuk ${student.displayName} berhasil disimpan di sistem login dan siap langsung dipakai.`,
+        };
+      }
     } catch (err: any) {
-      console.warn('[changeStudentPasswordAuto] Direct update failed, switching to reset email:', err);
+      const code = err?.code || lastAuthCode || '';
+      if (code === 'auth/too-many-requests') {
+        return {
+          success: false,
+          requiresFallback: true,
+          reason: 'too_many_requests',
+          email: candidateEmail,
+          message: 'Terlalu banyak percobaan login pada akun ini. Tunggu beberapa menit atau kirim Link Reset Password ke email siswa.',
+        };
+      }
+      if (code === 'auth/network-request-failed') {
+        return {
+          success: false,
+          requiresFallback: false,
+          reason: 'error',
+          email: candidateEmail,
+          message: 'Koneksi internet bermasalah saat memperbarui password. Silakan coba lagi.',
+        };
+      }
+      console.warn('[changeStudentPasswordDirect] Auth mismatch:', code || err);
     } finally {
       if (secondaryApp) {
         await deleteApp(secondaryApp).catch(() => {});
@@ -427,31 +546,53 @@ export async function changeStudentPasswordAuto(
     }
   }
 
-  // Jika password lama tidak ada atau salah (misalnya siswa pernah ubah password sendiri):
-  // Kirim link reset resmi dari Firebase ke email siswa tanpa menyimpan password bayangan palsu
-  try {
-    await sendPasswordResetEmail(auth, candidateEmail);
-    return {
-      success: true,
-      mode: 'reset_email',
-      email: candidateEmail,
-      displayName: student.displayName,
-      message: `Link reset password resmi telah dikirim ke ${candidateEmail}. Minta siswa membuka aplikasi Gmail/Inbox, klik tautan "Reset Password", buat kata sandi baru, lalu login kembali.`,
-    };
-  } catch (resetErr: any) {
-    const code = resetErr?.code || '';
-    let msg = resetErr?.message || 'Gagal mengirim link reset password.';
-    if (code === 'auth/user-not-found') {
-      msg = 'Akun email ini tidak terdaftar di Firebase Auth.';
-    } else if (code === 'auth/too-many-requests') {
-      msg = 'Terlalu banyak permintaan reset. Silakan tunggu beberapa menit.';
+  // Tandai kredensial sebagai out-of-sync jika sebelumnya ada password tersimpan agar "Lihat Pass" tidak menyesatkan
+  if (credData?.password && !credData?.passwordOutOfSync) {
+    try {
+      await setDoc(doc(db, 'userCredentials', student.uid), {
+        passwordOutOfSync: true,
+        passwordSyncCheckedAt: now,
+      }, { merge: true });
+    } catch { /* non-fatal */ }
+  }
+
+  if (options?.sendResetEmailOnMismatch) {
+    const resetRes = await sendPasswordResetEmailSafe(candidateEmail);
+    if (resetRes.success) {
+      return {
+        success: true,
+        mode: 'reset_email',
+        email: candidateEmail,
+        displayName: student.displayName,
+        message: `Link reset password resmi telah dikirim ke ${candidateEmail}. Minta siswa membuka aplikasi Gmail/Inbox (cek juga Spam), klik tautan reset, buat kata sandi baru, lalu login kembali.`,
+      };
     }
     return {
       success: false,
       requiresFallback: true,
       reason: 'error',
       email: candidateEmail,
-      message: msg,
+      message: resetRes.message,
     };
   }
+
+  return {
+    success: false,
+    requiresFallback: true,
+    reason: oldPasswordCandidates.length > 0 ? 'old_password_mismatch' : 'missing_old_password',
+    email: candidateEmail,
+    message: oldPasswordCandidates.length > 0
+      ? 'Password tersimpan tidak lagi cocok dengan akun login siswa (kemungkinan siswa sudah mengganti/mereset password lewat email). Masukkan password terakhir siswa jika diketahui, atau kirim Link Reset Password ke email siswa.'
+      : 'Password lama siswa belum tercatat di sistem. Masukkan password terakhir siswa jika diketahui, atau kirim Link Reset Password ke email siswa.',
+  };
+}
+
+export async function changeStudentPasswordAuto(
+  student: UserProfile,
+  manualOldPassword?: string
+): Promise<ChangeStudentPasswordResult> {
+  return changeStudentPasswordDirect(student, {
+    manualOldPassword,
+    sendResetEmailOnMismatch: false,
+  });
 }

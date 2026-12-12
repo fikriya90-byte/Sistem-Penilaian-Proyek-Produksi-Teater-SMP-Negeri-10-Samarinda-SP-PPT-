@@ -1,25 +1,33 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Mail, X, Send, CheckCircle, AlertTriangle, Info, KeyRound,
 } from 'lucide-react';
-import { sendPasswordResetEmail } from 'firebase/auth';
-import { auth } from '../../core/firebase';
+import { sendPasswordResetEmailSafe } from '../../services/adminService';
 import { useToast } from '../common/Toast';
 
 interface ForgotPasswordModalProps {
+  initialEmail?: string;
   onClose: () => void;
 }
 
-export const ForgotPasswordModal: React.FC<ForgotPasswordModalProps> = ({ onClose }) => {
+export const ForgotPasswordModal: React.FC<ForgotPasswordModalProps> = ({ initialEmail = '', onClose }) => {
   const { showToast } = useToast();
-  const [email, setEmail] = useState('');
+  const [email, setEmail] = useState(initialEmail);
   const [submitting, setSubmitting] = useState(false);
   const [sent, setSent] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
+  useEffect(() => {
+    if (initialEmail && !email) {
+      setEmail(initialEmail);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialEmail]);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!email.trim()) {
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail) {
       showToast('Harap masukkan email Anda.', 'warning');
       return;
     }
@@ -27,28 +35,16 @@ export const ForgotPasswordModal: React.FC<ForgotPasswordModalProps> = ({ onClos
     setSubmitting(true);
     setErrorMsg('');
 
-    try {
-      await sendPasswordResetEmail(auth, email.trim().toLowerCase());
+    const res = await sendPasswordResetEmailSafe(cleanEmail);
+    setSubmitting(false);
+
+    if (res.success) {
+      setEmail(res.email);
       setSent(true);
       showToast('Link reset password telah dikirim ke email Anda!', 'success');
-    } catch (err: any) {
-      const code = err?.code || '';
-      let message = 'Gagal mengirim email reset.';
-      if (code === 'auth/user-not-found') {
-        message = 'Email ini belum terdaftar. Pastikan Anda sudah mendaftar dengan email yang benar.';
-      } else if (code === 'auth/invalid-email') {
-        message = 'Format email tidak valid.';
-      } else if (code === 'auth/too-many-requests') {
-        message = 'Terlalu banyak permintaan. Tunggu beberapa menit lalu coba lagi.';
-      } else if (code === 'auth/network-request-failed') {
-        message = 'Koneksi internet bermasalah. Cek sinyal Anda.';
-      } else {
-        message = err?.message || message;
-      }
-      setErrorMsg(message);
-      showToast(message, 'error');
-    } finally {
-      setSubmitting(false);
+    } else {
+      setErrorMsg(res.message);
+      showToast(res.message, 'error');
     }
   };
 
@@ -65,7 +61,7 @@ export const ForgotPasswordModal: React.FC<ForgotPasswordModalProps> = ({ onClos
               </span>
               <div>
                 <h2 className="text-base font-black">Lupa Password?</h2>
-                <p className="text-[11px] opacity-90">Reset via email</p>
+                <p className="text-[11px] opacity-90">Reset via email terdaftar</p>
               </div>
             </div>
             <button onClick={onClose}
@@ -82,7 +78,7 @@ export const ForgotPasswordModal: React.FC<ForgotPasswordModalProps> = ({ onClos
               <div className="p-3 rounded-xl bg-blue-50 dark:bg-blue-500/10 border border-blue-200 dark:border-blue-500/30 flex items-start gap-2">
                 <Info className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
                 <p className="text-[11px] text-blue-900 dark:text-blue-200 leading-relaxed">
-                  Masukkan email yang Anda pakai saat mendaftar. Kami akan mengirim
+                  Masukkan email yang Anda pakai saat mendaftar (periksa ejaan seperti <span className="font-mono">@gmail.com</span>). Kami akan mengirim
                   <strong> link reset password</strong> ke email tersebut.
                 </p>
               </div>
@@ -124,8 +120,7 @@ export const ForgotPasswordModal: React.FC<ForgotPasswordModalProps> = ({ onClos
 
               <div className="pt-3 border-t border-slate-100 dark:border-slate-700">
                 <p className="text-[10px] text-slate-500 dark:text-slate-400 leading-relaxed text-center">
-                  <strong>Catatan:</strong> Jika email Anda tidak dikenal, hubungi
-                  <strong> Guru Pengampu</strong> atau <strong>Admin</strong> untuk reset manual.
+                  <strong>Lupa email yang dipakai?</strong> Minta <strong>Guru Pengampu</strong> memeriksa email terdaftar Anda di menu <strong>Kelola Siswa</strong>.
                 </p>
               </div>
             </>
@@ -136,10 +131,10 @@ export const ForgotPasswordModal: React.FC<ForgotPasswordModalProps> = ({ onClos
                   <CheckCircle className="w-8 h-8 text-emerald-600 dark:text-emerald-400" />
                 </div>
                 <h3 className="text-base font-black text-slate-900 dark:text-white mb-1">
-                  Email Terkirim!
+                  Permintaan Reset Diproses!
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                  Kami telah mengirim link reset password ke:
+                  Jika email terdaftar, link reset password telah dikirim ke:
                 </p>
                 <p className="text-sm font-bold text-amber-700 dark:text-amber-400 mt-1 font-mono break-all">
                   {email}
@@ -151,23 +146,22 @@ export const ForgotPasswordModal: React.FC<ForgotPasswordModalProps> = ({ onClos
                   Langkah selanjutnya:
                 </p>
                 <ol className="text-[11px] text-emerald-800 dark:text-emerald-300 space-y-1 pl-4 list-decimal">
-                  <li>Buka <strong>kotak masuk email</strong> Anda (Gmail/Outlook/dll)</li>
-                  <li>Cari email dari <strong>Firebase / SP-PPT</strong></li>
-                  <li>Klik tombol <strong>"Reset Password"</strong> di email</li>
-                  <li>Buat password baru (min 6 karakter)</li>
-                  <li>Kembali ke aplikasi → login dengan password baru</li>
+                  <li>Buka aplikasi <strong>Gmail / Kotak Masuk</strong> email Anda</li>
+                  <li>Cari email reset kata sandi dari <strong>noreply@penilaian-proyek-teater-siswa.firebaseapp.com</strong></li>
+                  <li>Klik tautan reset pada email tersebut</li>
+                  <li>Buat password baru (min. 6 karakter) lalu simpan</li>
+                  <li>Kembali ke aplikasi SP-PPT &rarr; login dengan password baru</li>
                 </ol>
               </div>
 
               <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 flex items-start gap-2">
                 <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
                 <div className="text-[11px] text-amber-900 dark:text-amber-200 leading-relaxed">
-                  <p className="font-bold">Tidak menerima email?</p>
+                  <p className="font-bold">Email tidak masuk dalam 2–3 menit?</p>
                   <ul className="list-disc pl-4 mt-0.5 space-y-0.5">
-                    <li>Cek folder <strong>Spam / Promosi</strong></li>
-                    <li>Tunggu 1-2 menit (kadang delay)</li>
-                    <li>Pastikan email yang dimasukkan benar</li>
-                    <li>Jika tetap tidak ada, hubungi Guru Pengampu</li>
+                    <li>Periksa folder <strong>Spam / Promosi / Semua Email</strong></li>
+                    <li>Pastikan tidak ada salah ketik huruf pada alamat email (contoh: <span className="font-mono">@gmai.com</span>)</li>
+                    <li>Hubungi <strong>Guru Pengampu</strong> untuk memastikan email Anda sesuai data di <strong>Kelola Siswa</strong></li>
                   </ul>
                 </div>
               </div>
@@ -175,7 +169,7 @@ export const ForgotPasswordModal: React.FC<ForgotPasswordModalProps> = ({ onClos
               <div className="flex gap-2 pt-2">
                 <button onClick={() => { setSent(false); setEmail(''); }}
                   className="flex-1 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition">
-                  Kirim Ulang ke Email Lain
+                  Coba Email Lain
                 </button>
                 <button onClick={onClose}
                   className="flex-1 py-2.5 rounded-xl bg-slate-900 dark:bg-slate-700 hover:bg-slate-800 text-white text-xs font-bold transition">

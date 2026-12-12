@@ -3,8 +3,7 @@ import {
   Eye, EyeOff, Lock, LogIn, Mail, ShieldCheck, UserPlus, X, AlertCircle, Phone, CheckCircle2, WifiOff, Send,
 } from 'lucide-react';
 import { useAuth, LoginTabType } from '../../core/authContext';
-import { auth } from '../../core/firebase';
-import { sendPasswordResetEmail } from 'firebase/auth';
+import { sendPasswordResetEmailSafe } from '../../services/adminService';
 import { APP_CONFIG } from '../../core/constants';
 import { UserRole } from '../../core/types';
 import { useToast } from '../common/Toast';
@@ -143,22 +142,14 @@ export const LoginModal: React.FC = () => {
     }
     setSendingDirectReset(true);
     setDirectResetSuccess(null);
-    try {
-      await sendPasswordResetEmail(auth, cleanEmail);
-      setDirectResetSuccess(`Link reset password resmi telah dikirim ke ${cleanEmail}. Buka aplikasi Gmail / Inbox Anda, klik tautan "Reset Password", buat kata sandi baru (minimal 6 karakter), lalu masuk kembali.`);
+    const res = await sendPasswordResetEmailSafe(cleanEmail);
+    setSendingDirectReset(false);
+    if (res.success) {
+      setDirectResetSuccess(`Link reset password resmi telah dikirim ke ${res.email}. Buka aplikasi Gmail / Inbox (cek juga folder Spam atau Promosi), klik tautan reset, buat kata sandi baru (minimal 6 karakter), lalu login kembali.`);
       setLoginError(null);
-      showToast(`Link reset telah dikirim ke ${cleanEmail}`, 'success');
-    } catch (err: any) {
-      const code = err?.code || '';
-      if (code === 'auth/user-not-found') {
-        showToast('Email ini belum terdaftar di sistem.', 'error');
-      } else if (code === 'auth/too-many-requests') {
-        showToast('Terlalu banyak permintaan reset. Silakan tunggu beberapa menit.', 'warning');
-      } else {
-        showToast('Gagal mengirim link reset: ' + (err?.message || 'Error'), 'error');
-      }
-    } finally {
-      setSendingDirectReset(false);
+      showToast(`Link reset telah dikirim ke ${res.email}`, 'success');
+    } else {
+      showToast(res.message, 'error');
     }
   };
 
@@ -719,7 +710,10 @@ export const LoginModal: React.FC = () => {
 
       {/* ============ MODAL LUPA PASSWORD ============ */}
       {isForgotPasswordOpen && (
-        <ForgotPasswordModal onClose={() => setIsForgotPasswordOpen(false)} />
+        <ForgotPasswordModal
+          initialEmail={email.trim().toLowerCase()}
+          onClose={() => setIsForgotPasswordOpen(false)}
+        />
       )}
     </>
   );

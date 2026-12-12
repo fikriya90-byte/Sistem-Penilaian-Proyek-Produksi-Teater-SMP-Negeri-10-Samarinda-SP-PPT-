@@ -79,7 +79,7 @@ export const StructureModule: React.FC = () => {
   const [credModal, setCredModal] = useState<{
     open: boolean; member: UserProfile | null;
     loading: boolean; success: boolean;
-    email?: string; password?: string; message?: string;
+    email?: string; password?: string; passwordOutOfSync?: boolean; message?: string;
   }>({ open: false, member: null, loading: false, success: false });
   const [showPass, setShowPass] = useState(false);
   const [copiedField, setCopiedField] = useState<string | null>(null);
@@ -284,6 +284,7 @@ export const StructureModule: React.FC = () => {
         setCredModal({
           open: true, member: m, loading: false, success: true,
           email: res.email || m.email, password: res.password,
+          passwordOutOfSync: !!res.passwordOutOfSync,
         });
         if (user) {
           try {
@@ -819,12 +820,21 @@ export const StructureModule: React.FC = () => {
                     )}
                   </div>
 
-                  <div className="p-3 rounded-xl bg-blue-50 dark:bg-blue-500/10 border border-blue-200 dark:border-blue-500/30 flex items-start gap-2">
-                    <Shield className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
-                    <p className="text-[11px] text-blue-900 dark:text-blue-200 leading-relaxed">
-                      <strong>Saran:</strong> Jika password di atas tidak dapat digunakan login oleh siswa (misalnya karena pernah diubah), silakan kirim link reset password ke email siswa.
-                    </p>
-                  </div>
+                  {credModal.passwordOutOfSync ? (
+                    <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-300 dark:border-rose-500/40 flex items-start gap-2">
+                      <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+                      <p className="text-[11px] text-rose-900 dark:text-rose-200 leading-relaxed">
+                        <strong>Password tersimpan tidak sinkron.</strong> Siswa kemungkinan pernah mereset atau mengganti password. Klik tombol di bawah untuk mengirim link reset ke email siswa atau ubah lewat menu <strong>Kelola Siswa</strong>.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="p-3 rounded-xl bg-blue-50 dark:bg-blue-500/10 border border-blue-200 dark:border-blue-500/30 flex items-start gap-2">
+                      <Shield className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
+                      <p className="text-[11px] text-blue-900 dark:text-blue-200 leading-relaxed">
+                        <strong>Saran:</strong> Jika password di atas tidak dapat digunakan login oleh siswa (misalnya karena pernah diubah), silakan kirim link reset password ke email siswa.
+                      </p>
+                    </div>
+                  )}
 
                   <div className="space-y-2 pt-1 border-t border-slate-100 dark:border-slate-800">
                     <button
@@ -837,17 +847,19 @@ export const StructureModule: React.FC = () => {
                       {resettingId === credModal.member.uid ? 'Mengirim link...' : 'Kirim Link Reset Resmi ke Email Siswa'}
                     </button>
 
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const text = `Halo ${credModal.member?.displayName}, ini info akun teater kamu:\nEmail: ${credModal.email}\nPassword: ${credModal.password}\n\nJika password ini tidak bisa login, gunakan fitur "Lupa Password?" pada halaman login untuk membuat sandi baru.`;
-                        handleCopy(text, 'Info WA');
-                      }}
-                      className="w-full py-2.5 rounded-xl bg-slate-900 dark:bg-slate-700 hover:bg-slate-800 dark:hover:bg-slate-600 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition"
-                    >
-                      {copiedField === 'Info WA' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                      Salin Info Login &amp; Panduan WA Siswa
-                    </button>
+                    {!credModal.passwordOutOfSync && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const text = `Halo ${credModal.member?.displayName}, ini info akun teater kamu:\nEmail: ${credModal.email}\nPassword: ${credModal.password}\n\nJika password ini tidak bisa login, gunakan fitur "Lupa Password?" pada halaman login untuk membuat sandi baru.`;
+                          handleCopy(text, 'Info WA');
+                        }}
+                        className="w-full py-2.5 rounded-xl bg-slate-900 dark:bg-slate-700 hover:bg-slate-800 dark:hover:bg-slate-600 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition"
+                      >
+                        {copiedField === 'Info WA' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                        Salin Info Login &amp; Panduan WA Siswa
+                      </button>
+                    )}
                   </div>
                 </>
               ) : (
