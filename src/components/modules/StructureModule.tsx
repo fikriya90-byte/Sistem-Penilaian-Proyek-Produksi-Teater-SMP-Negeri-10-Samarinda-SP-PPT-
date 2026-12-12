@@ -4,7 +4,7 @@ import {
   ExternalLink, MessageCircle, Phone, Search, Share2, Sparkles,
   Users, Camera, Pencil, Check, X, Lock, Unlock, Download, Eye,
   KeyRound, EyeOff, Copy, Mail, UserCog, Save, ShieldAlert,
-  RefreshCw, AlertTriangle, Info, Shield, Layers,
+  RefreshCw, AlertTriangle, Info, Shield, Layers, Send,
 } from 'lucide-react';
 import { useAuth } from '../../core/authContext';
 import { DIVISIONS, getDivisionFromRole } from '../../core/constants';
@@ -822,8 +822,32 @@ export const StructureModule: React.FC = () => {
                   <div className="p-3 rounded-xl bg-blue-50 dark:bg-blue-500/10 border border-blue-200 dark:border-blue-500/30 flex items-start gap-2">
                     <Shield className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
                     <p className="text-[11px] text-blue-900 dark:text-blue-200 leading-relaxed">
-                      <strong>Saran:</strong> Minta siswa untuk mengganti password setelah login pertama, agar lebih aman.
+                      <strong>Saran:</strong> Jika password di atas tidak dapat digunakan login oleh siswa (misalnya karena pernah diubah), silakan kirim link reset password ke email siswa.
                     </p>
+                  </div>
+
+                  <div className="space-y-2 pt-1 border-t border-slate-100 dark:border-slate-800">
+                    <button
+                      type="button"
+                      disabled={resettingId === credModal.member.uid}
+                      onClick={() => handleResetPassword(credModal.member!)}
+                      className="w-full py-2.5 rounded-xl bg-orange-600 hover:bg-orange-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-sm transition disabled:opacity-50"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      {resettingId === credModal.member.uid ? 'Mengirim link...' : 'Kirim Link Reset Resmi ke Email Siswa'}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const text = `Halo ${credModal.member?.displayName}, ini info akun teater kamu:\nEmail: ${credModal.email}\nPassword: ${credModal.password}\n\nJika password ini tidak bisa login, gunakan fitur "Lupa Password?" pada halaman login untuk membuat sandi baru.`;
+                        handleCopy(text, 'Info WA');
+                      }}
+                      className="w-full py-2.5 rounded-xl bg-slate-900 dark:bg-slate-700 hover:bg-slate-800 dark:hover:bg-slate-600 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition"
+                    >
+                      {copiedField === 'Info WA' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                      Salin Info Login &amp; Panduan WA Siswa
+                    </button>
                   </div>
                 </>
               ) : (

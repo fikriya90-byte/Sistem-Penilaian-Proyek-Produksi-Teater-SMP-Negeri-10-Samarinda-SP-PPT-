@@ -1,8 +1,10 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import {
-  Eye, EyeOff, Lock, LogIn, Mail, ShieldCheck, UserPlus, X, AlertCircle, Phone, CheckCircle2, WifiOff,
+  Eye, EyeOff, Lock, LogIn, Mail, ShieldCheck, UserPlus, X, AlertCircle, Phone, CheckCircle2, WifiOff, Send,
 } from 'lucide-react';
 import { useAuth, LoginTabType } from '../../core/authContext';
+import { auth } from '../../core/firebase';
+import { sendPasswordResetEmail } from 'firebase/auth';
 import { APP_CONFIG } from '../../core/constants';
 import { UserRole } from '../../core/types';
 import { useToast } from '../common/Toast';
@@ -130,6 +132,36 @@ export const LoginModal: React.FC = () => {
     return classes.find(c => normalizeClassCode(c.code) === norm) || null;
   }, [regClassCode, classes]);
 
+  const [directResetSuccess, setDirectResetSuccess] = useState<string | null>(null);
+  const [sendingDirectReset, setSendingDirectReset] = useState(false);
+
+  const handleDirectSendReset = async () => {
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail) {
+      showToast('Masukkan alamat email terlebih dahulu.', 'warning');
+      return;
+    }
+    setSendingDirectReset(true);
+    setDirectResetSuccess(null);
+    try {
+      await sendPasswordResetEmail(auth, cleanEmail);
+      setDirectResetSuccess(`Link reset password resmi telah dikirim ke ${cleanEmail}. Buka aplikasi Gmail / Inbox Anda, klik tautan "Reset Password", buat kata sandi baru (minimal 6 karakter), lalu masuk kembali.`);
+      setLoginError(null);
+      showToast(`Link reset telah dikirim ke ${cleanEmail}`, 'success');
+    } catch (err: any) {
+      const code = err?.code || '';
+      if (code === 'auth/user-not-found') {
+        showToast('Email ini belum terdaftar di sistem.', 'error');
+      } else if (code === 'auth/too-many-requests') {
+        showToast('Terlalu banyak permintaan reset. Silakan tunggu beberapa menit.', 'warning');
+      } else {
+        showToast('Gagal mengirim link reset: ' + (err?.message || 'Error'), 'error');
+      }
+    } finally {
+      setSendingDirectReset(false);
+    }
+  };
+
   const handleTabChange = (tab: LoginTab) => {
     setActiveTab(tab);
     setEmail('');
@@ -137,6 +169,7 @@ export const LoginModal: React.FC = () => {
     setShowPassword(false);
     setRoleMismatch(null);
     setLoginError(null);
+    setDirectResetSuccess(null);
   };
 
   const handleSwitchToSuggestedTab = (targetTab: LoginTab) => {
@@ -393,13 +426,38 @@ export const LoginModal: React.FC = () => {
                   </div>
                 )}
 
+                {directResetSuccess && (
+                  <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 space-y-2">
+                    <div className="flex items-start gap-2">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                      <p className="flex-1 font-semibold leading-relaxed">{directResetSuccess}</p>
+                      <button type="button" onClick={() => setDirectResetSuccess(null)} className="text-emerald-500 hover:text-emerald-700">
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 {loginError && (
-                  <div className="p-3 rounded-2xl bg-rose-50 border border-rose-200 flex items-start gap-2.5">
-                    <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-                    <p className="flex-1 text-xs text-rose-900 font-semibold leading-relaxed">{loginError}</p>
-                    <button type="button" onClick={() => setLoginError(null)} className="text-rose-400 hover:text-rose-600">
-                      <X className="w-3.5 h-3.5" />
-                    </button>
+                  <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 space-y-2.5">
+                    <div className="flex items-start gap-2.5">
+                      <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                      <p className="flex-1 text-xs text-rose-900 font-semibold leading-relaxed">{loginError}</p>
+                      <button type="button" onClick={() => setLoginError(null)} className="text-rose-400 hover:text-rose-600">
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    {email.trim() && (
+                      <button
+                        type="button"
+                        onClick={handleDirectSendReset}
+                        disabled={sendingDirectReset}
+                        className="w-full py-2 px-3 rounded-xl bg-orange-600 hover:bg-orange-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition shadow-sm disabled:opacity-50"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        {sendingDirectReset ? 'Mengirim link reset...' : `Kirim Link Reset Password ke ${email.trim()}`}
+                      </button>
+                    )}
                   </div>
                 )}
 

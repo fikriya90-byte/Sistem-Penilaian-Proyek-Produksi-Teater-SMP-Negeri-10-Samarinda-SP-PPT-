@@ -205,14 +205,15 @@ export const GradeRevisionChatModal: React.FC<GradeRevisionChatModalProps> = ({
     try {
       const list = await fetchUsersByClass(request.classId);
       const guru = list.find(u => ['Guru Pengampu', 'Guru Pembina', 'Admin', 'Super Admin'].includes(u.role) && u.phone);
-      if (!guru?.phone) {
-        showToast('Nomor WhatsApp Guru belum tersedia di sistem.', 'warning');
-        return;
-      }
-      let phoneClean = guru.phone.replace(/\D/g, '');
+      let phoneClean = (guru?.phone || '').replace(/\D/g, '');
       if (phoneClean.startsWith('0')) phoneClean = '62' + phoneClean.slice(1);
-      const msg = `Halo Bapak/Ibu Guru (${guru.displayName}), saya ${user?.displayName} (${user?.role}) telah mengusulkan revisi nilai untuk ${request.targetStudentName || request.studentName} pada Tahap ${request.stage} dari ${request.currentScore ?? '-'} menjadi ${request.proposedTotalScore ?? '-'}. Mohon konfirmasi dan persetujuannya. Terima kasih.`;
-      window.open(`https://wa.me/${phoneClean}?text=${encodeURIComponent(msg)}`, '_blank', 'noopener,noreferrer');
+      const targetName = request.targetStudentName || request.studentName || 'rekan';
+      const guruName = guru?.displayName ? ` (${guru.displayName})` : '';
+      const msg = `Halo Bapak/Ibu Guru${guruName}, saya ${user?.displayName} (${user?.role}) telah mengusulkan revisi nilai untuk ${targetName} pada Tahap ${request.stage} dari ${request.currentScore ?? '-'} menjadi ${request.proposedTotalScore ?? '-'}. Alasan: ${request.reason}. Mohon konfirmasi dan persetujuannya. Terima kasih.`;
+      const url = phoneClean
+        ? `https://wa.me/${phoneClean}?text=${encodeURIComponent(msg)}`
+        : `https://wa.me/?text=${encodeURIComponent(msg)}`;
+      window.open(url, '_blank', 'noopener,noreferrer');
     } catch {
       showToast('Gagal membuka WhatsApp guru.', 'error');
     }

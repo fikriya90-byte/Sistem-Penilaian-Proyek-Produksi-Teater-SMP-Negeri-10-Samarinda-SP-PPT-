@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import {
-  Award, Lock, Unlock, Search, Edit3, RefreshCw, Download, X, AlertCircle, CheckCircle, Crown, Save, Sparkles, Users,
+  Award, Lock, Unlock, Search, Edit3, RefreshCw, Download, X, AlertCircle, CheckCircle, Crown, Save, Sparkles, Users, MessageSquare, MessageCircle, RotateCcw,
 } from 'lucide-react';
+import { GradeRevisionChatModal } from '../common/GradeRevisionChatModal';
 import { useAuth } from '../../core/authContext';
 import {
   STAGES, getAssessmentMatrix, normalizeUserRole, INDICATORS,
@@ -115,6 +116,8 @@ export const AssessmentModule: React.FC = () => {
   const [isWhoModalOpen, setIsWhoModalOpen] = useState(false);
   const [whoSearchQuery, setWhoSearchQuery] = useState('');
   const [myRevisionRequests, setMyRevisionRequests] = useState<GradeRevisionRequest[]>([]);
+  const [activeRevisionRequestId, setActiveRevisionRequestId] = useState<string | null>(null);
+  const [revisionReasonInput, setRevisionReasonInput] = useState<string>('');
 
   const canManageAll = isGuruPengampu || isAdminRole;
 
@@ -264,10 +267,39 @@ export const AssessmentModule: React.FC = () => {
       r =>
         r.classId === activeClass?.id &&
         r.requestType === 'EDIT_GIVEN' &&
-        r.status === 'APPROVED' &&
+        (r.status === 'APPROVED' || r.status === 'COMPLETED') &&
         ((assessmentId && r.targetAssessmentId === assessmentId) ||
           (r.targetStudentId === studentId && r.stage === selectedStage))
     );
+  };
+
+  const findPendingRevisionFor = (studentId: string, assessmentId?: string) => {
+    return myRevisionRequests.find(
+      r =>
+        r.classId === activeClass?.id &&
+        r.requestType === 'EDIT_GIVEN' &&
+        r.status === 'PENDING' &&
+        ((assessmentId && r.targetAssessmentId === assessmentId) ||
+          (r.targetStudentId === studentId && r.stage === selectedStage))
+    );
+  };
+
+  const handleOpenWhatsAppForRevision = async (rev?: GradeRevisionRequest | null) => {
+    if (!activeClass || !rev) return;
+    try {
+      const list = await fetchUsersByClass(activeClass.id);
+      const guru = list.find(u => ['Guru Pengampu', 'Guru Pembina', 'Admin', 'Super Admin'].includes(u.role) && u.phone);
+      let phoneClean = (guru?.phone || '').replace(/\D/g, '');
+      if (phoneClean.startsWith('0')) phoneClean = '62' + phoneClean.slice(1);
+      const targetName = rev.targetStudentName || 'rekan';
+      const text = `Halo Bapak/Ibu Guru, saya ${user?.displayName} (${user?.role}) ingin mengonfirmasi revisi penilaian untuk ${targetName} pada tahap ${rev.stage}. Usulan nilai baru telah saya input di aplikasi SP-PPT (dari ${rev.currentScore ?? '-'} menjadi ${rev.proposedTotalScore ?? '-'}). Mohon persetujuan dan konfirmasinya. Terima kasih.`;
+      const url = phoneClean
+        ? `https://wa.me/${phoneClean}?text=${encodeURIComponent(text)}`
+        : `https://wa.me/?text=${encodeURIComponent(text)}`;
+      window.open(url, '_blank', 'noopener,noreferrer');
+    } catch {
+      showToast('Gagal membuka WhatsApp guru.', 'error');
+    }
   };
 
   const openGrading = (s: UserProfile) => {
@@ -285,12 +317,12 @@ export const AssessmentModule: React.FC = () => {
       return;
     }
     const existing = findExistingAssessmentFor(s.uid);
-    const approvedRev = findApprovedRevisionFor(s.uid, existing?.id);
-    const isUnlocked = Boolean(existing && (existing.isFinal === false || approvedRev));
-    if (existing && !canManageAll && !isUnlocked) {
-      showToast('Nilai untuk siswa ini sudah terkunci. Ajukan izin ubah nilai kepada guru melalui menu Nilai Saya.', 'info');
+    const pendingRev = findPendingRevisionFor(s.uid, existing?.id);
+    if (pendingRev && !canManageAll) {
+      setActiveRevisionRequestId(pendingRev.id);
       return;
     }
+
     if (existing?.scores && (!drafts[s.uid] || Object.keys(drafts[s.uid]).length === 0)) {
       const nextDrafts = { ...drafts, [s.uid]: { ...existing.scores } };
       setDrafts(nextDrafts);
@@ -299,6 +331,7 @@ export const AssessmentModule: React.FC = () => {
       }
     }
     setSelectedStudent(s);
+    setRevisionReasonInput('');
     setIsModalOpen(true);
   };
 
@@ -332,7 +365,8 @@ export const AssessmentModule: React.FC = () => {
       const now = new Date().toISOString();
 
       if (!canManageAll && existingRec && !approvedRev) {
-        await createGradeRevisionRequestWithChat({
+        const cleanReason = revisionReasonInput.trim() || `Mengusulkan revisi nilai untuk ${selectedStudent.displayName} (${selectedStage}) dari ${existingRec.totalScore} ke ${totalScore100}`;
+        const reqId = await createGradeRevisionRequestWithChat({
           classId: activeClass.id,
           student: { uid: user.uid, displayName: user.displayName, role: user.role },
           requestType: 'EDIT_GIVEN',
@@ -340,18 +374,19 @@ export const AssessmentModule: React.FC = () => {
           targetAssessmentId: existingRec.id,
           targetStudentId: selectedStudent.uid,
           targetStudentName: selectedStudent.displayName,
-          targetAssessorName: existingRec.assessorName,
+          targetAssessorName: existingRec.assessorName || user.displayName,
           currentScore: existingRec.totalScore,
           currentScores: existingRec.scores,
           proposedScores: studentDraft,
           proposedTotalScore: totalScore100,
-          reason: `Mengusulkan revisi nilai untuk ${selectedStudent.displayName} (${selectedStage}) dari ${existingRec.totalScore} ke ${totalScore100}`,
-          initialChatMessage: `Halo guru, saya ingin merevisi nilai untuk ${selectedStudent.displayName} pada tahap ${selectedStage} dari ${existingRec.totalScore} menjadi ${totalScore100}. Mohon konfirmasi dan persetujuannya.`,
+          reason: cleanReason,
+          initialChatMessage: `Halo guru, saya ingin merevisi nilai untuk ${selectedStudent.displayName} pada tahap ${selectedStage} dari ${existingRec.totalScore} menjadi ${totalScore100}. Alasan: ${cleanReason}. Mohon konfirmasi dan persetujuannya.`,
         });
 
-        showToast(`✅ Usulan revisi nilai untuk ${selectedStudent.displayName} telah dikirim ke guru. Nilai resmi lama tetap dipakai hingga guru mengonfirmasi.`, 'success');
+        showToast(`✅ Usulan revisi nilai untuk ${selectedStudent.displayName} telah dikirim ke guru. Nilai resmi lama tetap dipakai hingga guru mengonfirmasi via WhatsApp.`, 'success');
         setIsModalOpen(false);
         setIsSubmitting(false);
+        setActiveRevisionRequestId(reqId);
         return;
       }
 
@@ -665,6 +700,18 @@ export const AssessmentModule: React.FC = () => {
   const getStudentStatus = (studentId: string) => {
     const existing = findExistingAssessmentFor(studentId);
     if (existing) {
+      const pendingRev = findPendingRevisionFor(studentId, existing.id);
+      if (pendingRev) {
+        return {
+          label: 'Menunggu Konfirmasi Guru',
+          color: 'bg-amber-100 text-amber-800 border-amber-300 dark:bg-amber-500/20 dark:text-amber-300 dark:border-amber-500/40',
+          isUnlocked: false,
+          isLocked: false,
+          hasPendingRevision: true,
+          pendingRev,
+        };
+      }
+
       const approvedRev = findApprovedRevisionFor(studentId, existing.id);
       if (existing.isFinal === false || approvedRev) {
         return {
@@ -672,20 +719,24 @@ export const AssessmentModule: React.FC = () => {
           color: 'bg-purple-100 text-purple-800 border-purple-300 dark:bg-purple-500/20 dark:text-purple-300 dark:border-purple-500/40',
           isUnlocked: true,
           isLocked: false,
+          hasPendingRevision: false,
         };
       }
+
       return {
         label: 'Sudah Dinilai',
         color: 'bg-emerald-100 text-emerald-700 border-emerald-300 dark:bg-emerald-500/20 dark:text-emerald-300 dark:border-emerald-500/40',
         isUnlocked: false,
-        isLocked: !canManageAll,
+        isLocked: false,
+        canProposeRevision: !canManageAll,
+        hasPendingRevision: false,
       };
     }
 
     const hasDraft = drafts[studentId] && Object.keys(drafts[studentId]).length > 0;
-    if (hasDraft) return { label: 'Draf Tersimpan', color: 'bg-amber-100 text-amber-700 border-amber-300', isUnlocked: false, isLocked: false };
+    if (hasDraft) return { label: 'Draf Tersimpan', color: 'bg-amber-100 text-amber-700 border-amber-300', isUnlocked: false, isLocked: false, hasPendingRevision: false };
 
-    return { label: 'Belum Dinilai', color: 'bg-slate-100 text-slate-500 border-slate-300', isUnlocked: false, isLocked: false };
+    return { label: 'Belum Dinilai', color: 'bg-slate-100 text-slate-500 border-slate-300', isUnlocked: false, isLocked: false, hasPendingRevision: false };
   };
 
   const filtered = students.filter(s => {
@@ -1191,7 +1242,14 @@ export const AssessmentModule: React.FC = () => {
               {filtered.map(s => {
                 const isTeacherExempt = canManageAll && isTeacherExemptFromGradingRole(s.role);
                 const status = isTeacherExempt
-                  ? { label: 'Ditiadakan Guru', color: 'bg-slate-100 text-slate-600 border-slate-300 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-600', isUnlocked: false, isLocked: true }
+                  ? {
+                      label: 'Ditiadakan Guru',
+                      color: 'bg-slate-100 text-slate-600 border-slate-300 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-600',
+                      isUnlocked: false,
+                      isLocked: true,
+                      hasPendingRevision: false,
+                      canProposeRevision: false,
+                    }
                   : getStudentStatus(s.uid);
                 const isGradable = canGradeStudent(s);
 
@@ -1211,24 +1269,42 @@ export const AssessmentModule: React.FC = () => {
                       <button
                         onClick={() => openGrading(s)}
                         disabled={!isGradable}
-                        className={`flex-1 py-2 rounded-xl font-bold text-xs flex items-center justify-center gap-1 disabled:opacity-50 disabled:bg-slate-200 disabled:text-slate-500 dark:disabled:bg-slate-800 dark:disabled:text-slate-400 ${
+                        className={`flex-1 py-2 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:bg-slate-200 disabled:text-slate-500 dark:disabled:bg-slate-800 dark:disabled:text-slate-400 transition ${
                           status.isUnlocked
                             ? 'bg-purple-600 hover:bg-purple-700 text-white shadow-sm'
-                            : status.isLocked
-                              ? 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
-                              : 'bg-amber-500 hover:bg-amber-600 text-slate-950'
+                            : status.hasPendingRevision
+                              ? 'bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-200 border border-amber-300 dark:border-amber-500/40 hover:bg-amber-200'
+                              : status.canProposeRevision
+                                ? 'bg-amber-50 dark:bg-slate-800 hover:bg-amber-100 dark:hover:bg-slate-750 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-500/40 shadow-xs'
+                                : 'bg-amber-500 hover:bg-amber-600 text-slate-950'
                         }`}
                       >
                         {isTeacherExempt ? (
                           <>Penilaian Guru Ditiadakan</>
                         ) : status.isUnlocked ? (
                           <><Unlock className="w-3.5 h-3.5" /> Ubah Nilai (Disetujui Guru)</>
-                        ) : status.isLocked ? (
-                          <><Lock className="w-3.5 h-3.5" /> Sudah Dinilai (Terkunci)</>
+                        ) : status.hasPendingRevision ? (
+                          <><MessageSquare className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 animate-pulse" /> Menunggu Guru (Chat)</>
+                        ) : status.canProposeRevision ? (
+                          <><RotateCcw className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" /> Revisi / Ubah Nilai</>
                         ) : (
                           <><Edit3 className="w-3.5 h-3.5" /> {status.label === 'Sudah Dinilai' ? 'Edit Nilai' : 'Beri Nilai'}</>
                         )}
                       </button>
+
+                      {status.hasPendingRevision && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleOpenWhatsAppForRevision((status as any).pendingRev);
+                          }}
+                          className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-1 shadow-xs transition shrink-0"
+                          title="Hubungi Guru via WhatsApp untuk konfirmasi persetujuan revisi"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" /> WA
+                        </button>
+                      )}
                     </div>
                   </div>
                 );
@@ -1253,6 +1329,19 @@ export const AssessmentModule: React.FC = () => {
             </div>
 
             <div className="p-5 overflow-y-auto flex-1 space-y-4">
+              {Boolean(selectedStudent && findExistingAssessmentFor(selectedStudent.uid) && !canManageAll && !findApprovedRevisionFor(selectedStudent.uid, findExistingAssessmentFor(selectedStudent.uid)?.id)) && (
+                <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-500/10 border-2 border-amber-300 dark:border-amber-500/40 text-xs text-amber-950 dark:text-amber-200 space-y-1.5 shadow-xs">
+                  <div className="flex items-center gap-2">
+                    <RotateCcw className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                    <p className="font-black text-sm">Pengajuan Revisi Nilai Rekan</p>
+                  </div>
+                  <p className="text-[11px] leading-relaxed text-amber-900 dark:text-amber-300">
+                    Ubah indikator di bawah sesuai penilaian baru Anda. Usulan ini akan dikirim ke Guru.
+                    <strong> Nilai resmi lama tetap dipakai</strong> sampai Guru mengonfirmasi melalui WhatsApp.
+                  </p>
+                </div>
+              )}
+
               {getIndicatorsFor(selectedStage, selectedStudent.role).map((ind, idx) => {
                 const studentDraft = drafts[selectedStudent.uid] || {};
                 return (
@@ -1280,15 +1369,38 @@ export const AssessmentModule: React.FC = () => {
                   </div>
                 );
               })}
+
+              {Boolean(selectedStudent && findExistingAssessmentFor(selectedStudent.uid) && !canManageAll && !findApprovedRevisionFor(selectedStudent.uid, findExistingAssessmentFor(selectedStudent.uid)?.id)) && (
+                <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 space-y-2">
+                  <label className="block text-xs font-bold text-slate-800 dark:text-white">
+                    Alasan Pengajuan Revisi <span className="text-rose-500">*</span>
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={revisionReasonInput}
+                    onChange={(e) => setRevisionReasonInput(e.target.value)}
+                    placeholder="Contoh: Maaf tidak sengaja memencet indikator nomor 2..."
+                    className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500/20"
+                  />
+                </div>
+              )}
             </div>
 
             <div className="p-4 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-700 shrink-0">
               <button
                 onClick={handleSubmitFinal}
                 disabled={isSubmitting}
-                className="w-full py-3 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-bold text-sm shadow-md disabled:opacity-50"
+                className={`w-full py-3 rounded-xl font-bold text-sm shadow-md disabled:opacity-50 text-white transition ${
+                  Boolean(selectedStudent && findExistingAssessmentFor(selectedStudent.uid) && !canManageAll && !findApprovedRevisionFor(selectedStudent.uid, findExistingAssessmentFor(selectedStudent.uid)?.id))
+                    ? 'bg-gradient-to-r from-amber-600 to-purple-600 hover:from-amber-700 hover:to-purple-700'
+                    : 'bg-emerald-500 hover:bg-emerald-600'
+                }`}
               >
-                {isSubmitting ? 'Mengirim ke Server...' : 'Kirim Final ke Server'}
+                {isSubmitting
+                  ? 'Memproses...'
+                  : Boolean(selectedStudent && findExistingAssessmentFor(selectedStudent.uid) && !canManageAll && !findApprovedRevisionFor(selectedStudent.uid, findExistingAssessmentFor(selectedStudent.uid)?.id))
+                    ? 'Ajukan Usulan Revisi & Hubungi Guru via WA'
+                    : 'Kirim Final ke Server'}
               </button>
             </div>
           </div>
@@ -1426,6 +1538,14 @@ export const AssessmentModule: React.FC = () => {
             </div>
           </div>
         </div>
+      )}
+
+      {activeRevisionRequestId && (
+        <GradeRevisionChatModal
+          requestId={activeRevisionRequestId}
+          initialRequest={myRevisionRequests.find(r => r.id === activeRevisionRequestId) || null}
+          onClose={() => setActiveRevisionRequestId(null)}
+        />
       )}
     </div>
   );

@@ -147,6 +147,7 @@ export const ManageStudentModule: React.FC<ManageStudentModuleProps> = ({ onNavi
     student: UserProfile | null;
     loading: boolean;
     success: boolean;
+    mode?: 'direct' | 'reset_email';
     email?: string;
     newPassword?: string;
     errorMessage?: string;
@@ -440,11 +441,12 @@ export const ManageStudentModule: React.FC<ManageStudentModuleProps> = ({ onNavi
 
     try {
       const res = await changeStudentPasswordAuto(student, manualOld);
-      if (res.success && res.password) {
+      if (res.success && res.mode === 'direct' && res.password) {
         setPwdChangeModal(prev => ({
           ...prev,
           loading: false,
           success: true,
+          mode: 'direct',
           email: res.email || student.email,
           newPassword: res.password,
           errorMessage: undefined,
@@ -481,7 +483,19 @@ export const ManageStudentModule: React.FC<ManageStudentModuleProps> = ({ onNavi
         } catch { /* non-fatal */ }
 
         invalidateUsersCache(activeClass?.id);
-        showToast(`Password baru untuk ${student.displayName} berhasil disimpan!`, 'success');
+        showToast(`Password baru untuk ${student.displayName} berhasil disimpan di Firebase Auth!`, 'success');
+      } else if (res.success && res.mode === 'reset_email') {
+        setPwdChangeModal(prev => ({
+          ...prev,
+          loading: false,
+          success: true,
+          mode: 'reset_email',
+          email: res.email || student.email,
+          newPassword: undefined,
+          errorMessage: res.message,
+          requiresFallback: false,
+        }));
+        showToast(`Link reset password resmi telah dikirim ke ${res.email || student.email}`, 'info');
       } else {
         setPwdChangeModal(prev => ({
           ...prev,
@@ -898,14 +912,41 @@ export const ManageStudentModule: React.FC<ManageStudentModuleProps> = ({ onNavi
                     </p>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => openChangePasswordModal(credModal.student!)}
-                    className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-sm transition"
-                  >
-                    <Sparkles className="w-3.5 h-3.5" />
-                    Buat Password Acak Baru Sekarang
-                  </button>
+                  <div className="space-y-2 pt-1 border-t border-slate-100 dark:border-slate-800">
+                    <button
+                      type="button"
+                      disabled={resettingId === credModal.student.uid}
+                      onClick={async () => {
+                        if (!credModal.student) return;
+                        await sendResetPasswordEmailDirect(credModal.student);
+                      }}
+                      className="w-full py-2.5 rounded-xl bg-orange-600 hover:bg-orange-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-sm transition disabled:opacity-50"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      {resettingId === credModal.student.uid ? 'Mengirim link...' : 'Kirim Link Reset Resmi ke Email Siswa'}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const text = `Halo ${credModal.student?.displayName}, ini info akun teater kamu:\nEmail: ${credModal.email}\nPassword: ${credModal.password}\n\nJika password tersebut tidak bisa digunakan login, silakan gunakan fitur "Lupa Password?" pada halaman login atau periksa inbox email untuk mereset kata sandi.`;
+                        handleCopy(text, 'Info WA Lengkap');
+                      }}
+                      className="w-full py-2.5 rounded-xl bg-slate-900 dark:bg-slate-700 hover:bg-slate-800 dark:hover:bg-slate-600 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition"
+                    >
+                      {copiedField === 'Info WA Lengkap' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                      Salin Info Login &amp; Panduan WA Siswa
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => openChangePasswordModal(credModal.student!)}
+                      className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-sm transition"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      Coba Buat Password Acak Baru
+                    </button>
+                  </div>
                 </>
               ) : (
                 <>
@@ -987,68 +1028,107 @@ export const ManageStudentModule: React.FC<ManageStudentModuleProps> = ({ onNavi
                   </p>
                 </div>
               ) : pwdChangeModal.success ? (
-                <>
-                  <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30 flex items-start gap-2">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
-                    <p className="text-[11px] text-emerald-900 dark:text-emerald-200 leading-relaxed">
-                      Password akun siswa sudah diperbarui dan disimpan. Berikan info login di bawah ini kepada siswa.
-                    </p>
-                  </div>
-
-                  <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
-                    <div className="flex items-center justify-between mb-1">
-                      <p className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase flex items-center gap-1">
-                        <Mail className="w-3 h-3" /> Email Login
+                pwdChangeModal.mode === 'reset_email' ? (
+                  <>
+                    <div className="p-4 rounded-2xl bg-gradient-to-br from-emerald-50 to-teal-50 dark:from-emerald-500/10 dark:to-teal-500/10 border-2 border-emerald-300 dark:border-emerald-500/40 space-y-2">
+                      <div className="flex items-center gap-2">
+                        <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                        <p className="text-xs font-bold text-emerald-950 dark:text-emerald-200">
+                          Link Reset Password Terkirim ke Email Siswa
+                        </p>
+                      </div>
+                      <p className="text-[11px] text-emerald-900 dark:text-emerald-300 leading-relaxed">
+                        Sesuai proteksi keamanan akun Firebase Auth, tautan verifikasi resmi telah dikirim ke:
+                        <strong className="block font-mono text-xs mt-1 text-emerald-950 dark:text-emerald-100">{pwdChangeModal.email}</strong>
                       </p>
-                      <button
-                        onClick={() => handleCopy(pwdChangeModal.email || '', 'Email')}
-                        className="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition">
-                        {copiedField === 'Email' ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
-                      </button>
                     </div>
-                    <p className="text-xs font-mono font-bold text-slate-900 dark:text-white break-all">
-                      {pwdChangeModal.email}
-                    </p>
-                  </div>
 
-                  <div className="p-3.5 rounded-xl bg-gradient-to-br from-emerald-50 to-teal-50 dark:from-emerald-500/10 dark:to-teal-500/10 border-2 border-emerald-300 dark:border-emerald-500/40">
-                    <div className="flex items-center justify-between mb-1">
-                      <p className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 uppercase flex items-center gap-1">
-                        <Lock className="w-3 h-3" /> Password Baru (Acak)
+                    <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-300 space-y-1">
+                      <p className="font-bold text-[11px]">Langkah Selanjutnya untuk Siswa:</p>
+                      <ol className="list-decimal pl-4 text-[11px] space-y-1 text-slate-600 dark:text-slate-400">
+                        <li>Buka aplikasi Gmail atau inbox email siswa</li>
+                        <li>Klik tautan <strong>"Reset Password"</strong> dari Firebase</li>
+                        <li>Ketik kata sandi baru (minimal 6 karakter)</li>
+                        <li>Kembali ke aplikasi SP-PPT &amp; login dengan kata sandi baru</li>
+                      </ol>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const text = `Halo ${pwdChangeModal.student?.displayName}, link reset kata sandi akun SP-PPT kamu sudah dikirim ke email ${pwdChangeModal.email}.\n\nSilakan buka aplikasi Gmail/email kamu, klik tautan "Reset Password" dari Firebase, masukkan kata sandi baru Anda, lalu login kembali di aplikasi SP-PPT.`;
+                        handleCopy(text, 'Info WA Reset');
+                      }}
+                      className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition shadow-sm"
+                    >
+                      {copiedField === 'Info WA Reset' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                      Salin Pesan WA Panduan Siswa
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30 flex items-start gap-2">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                      <p className="text-[11px] text-emerald-900 dark:text-emerald-200 leading-relaxed">
+                        Password akun siswa sudah diperbarui langsung di Firebase Auth dan disimpan. Berikan info login di bawah ini kepada siswa.
                       </p>
-                      <div className="flex items-center gap-1">
+                    </div>
+
+                    <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                      <div className="flex items-center justify-between mb-1">
+                        <p className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase flex items-center gap-1">
+                          <Mail className="w-3 h-3" /> Email Login
+                        </p>
                         <button
-                          onClick={() => setShowNewPwdInModal(!showNewPwdInModal)}
-                          className="p-1 rounded-md text-emerald-600 hover:bg-emerald-100 dark:hover:bg-emerald-500/20 transition"
-                          title={showNewPwdInModal ? 'Sembunyikan' : 'Tampilkan'}>
-                          {showNewPwdInModal ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                        </button>
-                        <button
-                          onClick={() => handleCopy(pwdChangeModal.newPassword || '', 'Password Baru')}
-                          className="p-1 rounded-md text-emerald-600 hover:bg-emerald-100 dark:hover:bg-emerald-500/20 transition">
-                          {copiedField === 'Password Baru' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                          onClick={() => handleCopy(pwdChangeModal.email || '', 'Email')}
+                          className="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition">
+                          {copiedField === 'Email' ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
                         </button>
                       </div>
+                      <p className="text-xs font-mono font-bold text-slate-900 dark:text-white break-all">
+                        {pwdChangeModal.email}
+                      </p>
                     </div>
-                    <p className="text-base font-mono font-black tracking-wide text-emerald-950 dark:text-emerald-200 break-all select-all">
-                      {showNewPwdInModal
-                        ? pwdChangeModal.newPassword
-                        : '•'.repeat(Math.min((pwdChangeModal.newPassword || '').length || 10, 20))}
-                    </p>
-                  </div>
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const text = `Halo ${pwdChangeModal.student?.displayName}, password akun produksi teater kamu sudah diperbarui oleh guru.\n\nEmail: ${pwdChangeModal.email}\nPassword Baru: ${pwdChangeModal.newPassword}\n\nSilakan login kembali dan ganti password di menu Pengaturan jika perlu.`;
-                      handleCopy(text, 'Info Login WA');
-                    }}
-                    className="w-full py-2.5 rounded-xl bg-slate-900 dark:bg-emerald-600 hover:bg-slate-800 dark:hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition"
-                  >
-                    {copiedField === 'Info Login WA' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                    Salin Info Login (untuk WA)
-                  </button>
-                </>
+                    <div className="p-3.5 rounded-xl bg-gradient-to-br from-emerald-50 to-teal-50 dark:from-emerald-500/10 dark:to-teal-500/10 border-2 border-emerald-300 dark:border-emerald-500/40">
+                      <div className="flex items-center justify-between mb-1">
+                        <p className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 uppercase flex items-center gap-1">
+                          <Lock className="w-3 h-3" /> Password Baru (Acak)
+                        </p>
+                        <div className="flex items-center gap-1">
+                          <button
+                            onClick={() => setShowNewPwdInModal(!showNewPwdInModal)}
+                            className="p-1 rounded-md text-emerald-600 hover:bg-emerald-100 dark:hover:bg-emerald-500/20 transition"
+                            title={showNewPwdInModal ? 'Sembunyikan' : 'Tampilkan'}>
+                            {showNewPwdInModal ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                          </button>
+                          <button
+                            onClick={() => handleCopy(pwdChangeModal.newPassword || '', 'Password Baru')}
+                            className="p-1 rounded-md text-emerald-600 hover:bg-emerald-100 dark:hover:bg-emerald-500/20 transition">
+                            {copiedField === 'Password Baru' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                          </button>
+                        </div>
+                      </div>
+                      <p className="text-base font-mono font-black tracking-wide text-emerald-950 dark:text-emerald-200 break-all select-all">
+                        {showNewPwdInModal
+                          ? pwdChangeModal.newPassword
+                          : '•'.repeat(Math.min((pwdChangeModal.newPassword || '').length || 10, 20))}
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const text = `Halo ${pwdChangeModal.student?.displayName}, password akun produksi teater kamu sudah diperbarui oleh guru.\n\nEmail: ${pwdChangeModal.email}\nPassword Baru: ${pwdChangeModal.newPassword}\n\nSilakan login kembali dan ganti password di menu Pengaturan jika perlu.`;
+                        handleCopy(text, 'Info Login WA');
+                      }}
+                      className="w-full py-2.5 rounded-xl bg-slate-900 dark:bg-emerald-600 hover:bg-slate-800 dark:hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition"
+                    >
+                      {copiedField === 'Info Login WA' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                      Salin Info Login (untuk WA)
+                    </button>
+                  </>
+                )
               ) : pwdChangeModal.requiresFallback ? (
                 <>
                   <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 flex items-start gap-2.5">
