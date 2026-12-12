@@ -1206,7 +1206,7 @@ export const StructureModule: React.FC = () => {
                       <p>{pwdChangeModal.errorMessage}</p>
                       {pwdChangeModal.adminNotConfigured && (
                         <p className="text-[10px] text-amber-800 dark:text-amber-300/90 border-t border-amber-200/80 dark:border-amber-500/30 pt-1.5">
-                          Info teknis: Untuk menimpa password siswa yang sudah tidak sinkron tanpa password lama atau verifikasi email, aktifkan kredensial admin Firebase pada server aplikasi.
+                          Info: Agar guru bisa langsung menimpa password siswa di Firebase Auth + Firestore tanpa menunggu Gmail meski password lama lupa/berbeda, pastikan izin Firebase Admin (IAM) proyek sudah diberikan ke server aplikasi.
                         </p>
                       )}
                     </div>

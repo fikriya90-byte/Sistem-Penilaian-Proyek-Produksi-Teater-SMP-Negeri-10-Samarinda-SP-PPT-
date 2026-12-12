@@ -29,15 +29,21 @@ const TEACHER_OR_ADMIN_ROLES = new Set([
 ]);
 const ADMIN_ROLES = new Set(['Admin', 'Super Admin']);
 
-function getConfiguredProjectId(): string {
+function getConfiguredFirebaseConfig(): { projectId: string; firestoreDatabaseId: string } {
   try {
     const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
     if (fs.existsSync(cfgPath)) {
       const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
-      if (parsed?.projectId) return String(parsed.projectId);
+      return {
+        projectId: parsed?.projectId ? String(parsed.projectId) : '',
+        firestoreDatabaseId: parsed?.firestoreDatabaseId ? String(parsed.firestoreDatabaseId) : '',
+      };
     }
   } catch { /* ignore */ }
-  return process.env.VITE_FIREBASE_PROJECT_ID || process.env.GOOGLE_CLOUD_PROJECT || '';
+  return {
+    projectId: process.env.VITE_FIREBASE_PROJECT_ID || process.env.GOOGLE_CLOUD_PROJECT || '',
+    firestoreDatabaseId: '',
+  };
 }
 
 let cachedAdminInitAttempted = false;
@@ -54,7 +60,7 @@ function getFirebaseAdminApp(): AdminApp | null {
       return cachedAdminApp;
     }
 
-    const projectId = getConfiguredProjectId();
+    const { projectId } = getConfiguredFirebaseConfig();
     const rawSa = (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '').trim();
     if (rawSa) {
       const jsonText = rawSa.startsWith('{')
@@ -74,22 +80,27 @@ function getFirebaseAdminApp(): AdminApp | null {
       return cachedAdminApp;
     }
 
-    if (process.env.GOOGLE_APPLICATION_CREDENTIALS) {
-      cachedAdminApp = initializeAdminApp(
-        {
-          credential: applicationDefault(),
-          ...(projectId ? { projectId } : {}),
-        },
-        'spppt-admin'
-      );
-      return cachedAdminApp;
-    }
+    cachedAdminApp = initializeAdminApp(
+      {
+        credential: applicationDefault(),
+        ...(projectId ? { projectId } : {}),
+      },
+      'spppt-admin'
+    );
+    return cachedAdminApp;
   } catch (err) {
     console.warn('[SP-PPT] Firebase Admin initialization skipped:', (err as any)?.message || err);
     cachedAdminApp = null;
   }
 
   return cachedAdminApp;
+}
+
+function getAdminFirestoreInstance(adminApp: AdminApp) {
+  const { firestoreDatabaseId } = getConfiguredFirebaseConfig();
+  return firestoreDatabaseId && firestoreDatabaseId !== '(default)'
+    ? getAdminFirestore(adminApp, firestoreDatabaseId)
+    : getAdminFirestore(adminApp);
 }
 
 function getCliArg(flag: string): string | undefined {
@@ -217,7 +228,7 @@ async function startServer() {
     }
 
     const adminAuth = getAdminAuth(adminApp);
-    const adminDb = getAdminFirestore(adminApp);
+    const adminDb = getAdminFirestoreInstance(adminApp);
 
     try {
       const decoded = await adminAuth.verifyIdToken(match[1].trim());
@@ -286,36 +297,44 @@ async function startServer() {
       const authEmail = String(updatedUser.email || targetData.email || '').trim().toLowerCase();
       const nowIso = new Date().toISOString();
 
-      await adminDb.collection('userCredentials').doc(studentUid).set({
-        uid: studentUid,
-        email: authEmail,
-        password: newPassword,
-        previousPassword: null,
-        passwordOutOfSync: false,
-        passwordChangedByTeacher: true,
-        passwordUpdatedAt: nowIso,
-        displayName: targetData.displayName || updatedUser.displayName || '',
-        role: targetRole,
-        classId: targetData.classId || '',
-        className: targetData.className || '',
-        phone: targetData.phone || '',
-        updatedAt: nowIso,
-      }, { merge: true });
+      let firestoreSyncedOnServer = false;
+      try {
+        await adminDb.collection('userCredentials').doc(studentUid).set({
+          uid: studentUid,
+          email: authEmail,
+          password: newPassword,
+          previousPassword: null,
+          passwordOutOfSync: false,
+          passwordChangedByTeacher: true,
+          passwordUpdatedAt: nowIso,
+          displayName: targetData.displayName || updatedUser.displayName || '',
+          role: targetRole,
+          classId: targetData.classId || '',
+          className: targetData.className || '',
+          phone: targetData.phone || '',
+          updatedAt: nowIso,
+        }, { merge: true });
 
-      await adminDb.collection('users').doc(studentUid).set({
-        ...(authEmail ? { email: authEmail } : {}),
-        updatedAt: nowIso,
-      }, { merge: true }).catch(() => {});
+        await adminDb.collection('users').doc(studentUid).set({
+          ...(authEmail ? { email: authEmail } : {}),
+          updatedAt: nowIso,
+        }, { merge: true }).catch(() => {});
+        firestoreSyncedOnServer = true;
+      } catch {
+        firestoreSyncedOnServer = false;
+      }
 
       res.json({
         ok: true,
         mode: 'admin_direct',
+        firestoreSyncedOnServer,
         email: authEmail,
         password: newPassword,
         displayName: targetData.displayName || '',
       });
     } catch (err: any) {
       const code = err?.code || '';
+      const rawMsg = String(err?.message || '');
       if (code === 'auth/id-token-expired' || code === 'auth/argument-error' || code === 'auth/invalid-id-token') {
         res.status(401).json({ ok: false, code: 'invalid_token', error: 'Sesi guru kedaluwarsa. Silakan muat ulang halaman atau login ulang.' });
         return;
@@ -324,7 +343,22 @@ async function startServer() {
         res.status(404).json({ ok: false, code: 'auth_user_not_found', error: 'Akun siswa tidak ditemukan di Firebase Authentication.' });
         return;
       }
-      console.error('[SP-PPT] Failed admin password update:', code || err?.message);
+      if (
+        code === 7 ||
+        code === '7' ||
+        code === 'permission-denied' ||
+        code === 'auth/insufficient-permission' ||
+        code === 'app/invalid-credential' ||
+        /PERMISSION_DENIED|insufficient|Could not load the default credentials/i.test(rawMsg)
+      ) {
+        res.status(503).json({
+          ok: false,
+          code: 'admin_permission_denied',
+          error: 'Server aplikasi belum memiliki izin akses Firebase Admin (IAM) pada proyek Firebase.',
+        });
+        return;
+      }
+      console.error('[SP-PPT] Failed admin password update:', code || rawMsg);
       res.status(500).json({
         ok: false,
         code: 'server_error',

@@ -486,19 +486,38 @@ export async function changeStudentPasswordDirect(
       if (contentType.includes('application/json')) {
         const json = await res.json();
         if (res.ok && json?.ok) {
+          const syncedEmail = json.email || candidateEmail;
+          const syncedPwd = json.password || newPassword;
+          if (!json.firestoreSyncedOnServer) {
+            await setDoc(doc(db, 'userCredentials', student.uid), {
+              uid: student.uid,
+              email: syncedEmail,
+              password: syncedPwd,
+              previousPassword: null,
+              passwordOutOfSync: false,
+              passwordChangedByTeacher: true,
+              passwordUpdatedAt: now,
+              displayName: student.displayName,
+              role: student.role,
+              classId: student.classId || '',
+              className: student.className || '',
+              phone: student.phone || '',
+              updatedAt: now,
+            }, { merge: true }).catch(() => {});
+          }
           return {
             success: true,
             mode: 'direct',
             source: 'server_admin',
-            email: json.email || candidateEmail,
-            password: json.password || newPassword,
+            email: syncedEmail,
+            password: syncedPwd,
             displayName: student.displayName,
-            message: `Password baru untuk ${student.displayName} berhasil diperbarui langsung di Firebase Auth dan siap langsung dipakai login.`,
+            message: `Password baru untuk ${student.displayName} berhasil diperbarui langsung di Firebase Auth & Firestore dan siap langsung dipakai login.`,
           };
         }
 
         const errCode = String(json?.code || '');
-        if (errCode === 'admin_not_configured' || res.status === 503) {
+        if (errCode === 'admin_not_configured' || errCode === 'admin_permission_denied' || res.status === 503) {
           serverAdminUnavailable = true;
         } else if (errCode === 'auth_user_not_found') {
           return {
@@ -676,8 +695,8 @@ export async function changeStudentPasswordDirect(
 
   const mismatchMsg = serverAdminUnavailable
     ? (oldPasswordCandidates.length > 0
-        ? 'Password tersimpan tidak cocok dengan akun Firebase siswa (kemungkinan siswa pernah mereset password lewat email). Kredensial admin server belum dikonfigurasi untuk menimpa paksa akun yang tidak sinkron — masukkan password terakhir siswa atau kirim Link Reset Resmi ke email siswa.'
-        : 'Password lama siswa belum tercatat di sistem dan kredensial admin server belum dikonfigurasi. Masukkan password terakhir siswa jika diketahui, atau kirim Link Reset Resmi ke email siswa.')
+        ? 'Password di Firestore tidak lagi cocok dengan akun login Firebase siswa (karena siswa sudah pernah mengubah/mereset password). Mengubah Firestore saja tidak bisa membuat siswa login karena verifikasi login dikelola oleh server Firebase Auth.'
+        : 'Password lama siswa belum tercatat di Firestore dan izin admin server pada proyek Firebase belum aktif.')
     : (oldPasswordCandidates.length > 0
         ? 'Password tersimpan tidak lagi cocok dengan akun login siswa. Masukkan password terakhir siswa jika diketahui, atau kirim Link Reset Password ke email siswa.'
         : 'Password lama siswa belum tercatat di sistem. Masukkan password terakhir siswa jika diketahui, atau kirim Link Reset Password ke email siswa.');
