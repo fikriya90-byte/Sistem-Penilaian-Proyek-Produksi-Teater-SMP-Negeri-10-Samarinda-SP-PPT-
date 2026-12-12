@@ -158,6 +158,7 @@ export const ManageStudentModule: React.FC<ManageStudentModuleProps> = ({ onNavi
     newPassword?: string;
     errorMessage?: string;
     requiresFallback?: boolean;
+    adminNotConfigured?: boolean;
   }>({ open: false, student: null, loading: false, success: false });
   const [targetNewPwd, setTargetNewPwd] = useState('');
   const [manualOldPwd, setManualOldPwd] = useState('');
@@ -477,6 +478,7 @@ export const ManageStudentModule: React.FC<ManageStudentModuleProps> = ({ onNavi
           newPassword: res.password,
           errorMessage: undefined,
           requiresFallback: false,
+          adminNotConfigured: false,
         }));
 
         if (user) {
@@ -520,6 +522,7 @@ export const ManageStudentModule: React.FC<ManageStudentModuleProps> = ({ onNavi
           newPassword: undefined,
           errorMessage: res.message,
           requiresFallback: false,
+          adminNotConfigured: false,
         }));
         showToast(`Link reset password resmi telah dikirim ke ${res.email || student.email}`, 'info');
       } else {
@@ -530,6 +533,7 @@ export const ManageStudentModule: React.FC<ManageStudentModuleProps> = ({ onNavi
           email: res.email || student.email,
           errorMessage: res.message,
           requiresFallback: !!res.requiresFallback,
+          adminNotConfigured: !!res.adminNotConfigured,
         }));
       }
     } catch (err: any) {
@@ -1175,9 +1179,14 @@ export const ManageStudentModule: React.FC<ManageStudentModuleProps> = ({ onNavi
                 <>
                   <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 flex items-start gap-2.5">
                     <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-                    <p className="text-[11px] text-amber-900 dark:text-amber-200 leading-relaxed">
-                      {pwdChangeModal.errorMessage}
-                    </p>
+                    <div className="text-[11px] text-amber-900 dark:text-amber-200 leading-relaxed space-y-1.5">
+                      <p>{pwdChangeModal.errorMessage}</p>
+                      {pwdChangeModal.adminNotConfigured && (
+                        <p className="text-[10px] text-amber-800 dark:text-amber-300/90 border-t border-amber-200/80 dark:border-amber-500/30 pt-1.5">
+                          Info teknis: Untuk menimpa password siswa yang sudah tidak sinkron tanpa password lama atau verifikasi email, aktifkan kredensial admin Firebase pada server aplikasi.
+                        </p>
+                      )}
+                    </div>
                   </div>
 
                   <div>

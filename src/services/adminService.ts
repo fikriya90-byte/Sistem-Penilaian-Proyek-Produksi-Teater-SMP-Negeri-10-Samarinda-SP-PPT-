@@ -380,13 +380,37 @@ export function generateReadablePassword(length = 8): string {
   return chars.join('');
 }
 
+export async function getAdminPasswordResetCapabilities(): Promise<{
+  directAdminResetAvailable: boolean;
+}> {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3500);
+    const res = await fetch('/api/admin/auth-capabilities', {
+      method: 'GET',
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    const contentType = res.headers.get('content-type') || '';
+    if (!res.ok || !contentType.includes('application/json')) {
+      return { directAdminResetAvailable: false };
+    }
+    const data = await res.json();
+    return { directAdminResetAvailable: Boolean(data?.directAdminResetAvailable) };
+  } catch {
+    return { directAdminResetAvailable: false };
+  }
+}
+
 export interface ChangeStudentPasswordResult {
   success: boolean;
   mode?: 'direct' | 'reset_email';
+  source?: 'server_admin' | 'client_sync' | 'reset_email';
   email?: string;
   password?: string;
   displayName?: string;
   requiresFallback?: boolean;
+  adminNotConfigured?: boolean;
   reason?: 'missing_old_password' | 'old_password_mismatch' | 'auth_not_found' | 'too_many_requests' | 'error';
   message: string;
 }
@@ -421,12 +445,14 @@ export async function changeStudentPasswordDirect(
     ? String(options.customNewPassword).replace(/[\u200B-\u200D\uFEFF\r\n]/g, '').trim()
     : '';
 
-  if (options?.customNewPassword !== undefined && cleanCustomNew.length < 6) {
+  if (options?.customNewPassword !== undefined && (cleanCustomNew.length < 6 || cleanCustomNew.length > 128)) {
     return {
       success: false,
       reason: 'error',
       email: candidateEmail,
-      message: 'Password baru minimal 6 karakter.',
+      message: cleanCustomNew.length > 128
+        ? 'Password baru maksimal 128 karakter.'
+        : 'Password baru minimal 6 karakter.',
     };
   }
 
@@ -434,7 +460,75 @@ export async function changeStudentPasswordDirect(
   const now = new Date().toISOString();
   const division = getDivisionFromRole(student.role || 'Pemeran');
 
-  // Kumpulkan kandidat password lama yang mungkin masih aktif di Firebase Auth
+  let serverAdminUnavailable = false;
+
+  // 1. Prioritas utama: ubah langsung via server Firebase Admin (tanpa verifikasi password lama/email)
+  if (!options?.manualOldPassword && !options?.sendResetEmailOnMismatch && auth.currentUser) {
+    try {
+      const idToken = await auth.currentUser.getIdToken();
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 12000);
+      const res = await fetch('/api/admin/set-student-password', {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          studentUid: student.uid,
+          newPassword,
+        }),
+      });
+      clearTimeout(timer);
+
+      const contentType = res.headers.get('content-type') || '';
+      if (contentType.includes('application/json')) {
+        const json = await res.json();
+        if (res.ok && json?.ok) {
+          return {
+            success: true,
+            mode: 'direct',
+            source: 'server_admin',
+            email: json.email || candidateEmail,
+            password: json.password || newPassword,
+            displayName: student.displayName,
+            message: `Password baru untuk ${student.displayName} berhasil diperbarui langsung di Firebase Auth dan siap langsung dipakai login.`,
+          };
+        }
+
+        const errCode = String(json?.code || '');
+        if (errCode === 'admin_not_configured' || res.status === 503) {
+          serverAdminUnavailable = true;
+        } else if (errCode === 'auth_user_not_found') {
+          return {
+            success: false,
+            requiresFallback: false,
+            reason: 'auth_not_found',
+            email: candidateEmail,
+            message: json?.error || 'Akun siswa tidak ditemukan di Firebase Authentication.',
+          };
+        } else if (res.status === 400 || res.status === 401 || res.status === 403) {
+          return {
+            success: false,
+            requiresFallback: false,
+            reason: 'error',
+            email: candidateEmail,
+            message: json?.error || 'Tidak memiliki izin untuk mengubah password siswa ini.',
+          };
+        } else {
+          serverAdminUnavailable = true;
+        }
+      } else {
+        // Static hosting (404 HTML) atau endpoint API tidak tersedia
+        serverAdminUnavailable = true;
+      }
+    } catch {
+      serverAdminUnavailable = true;
+    }
+  }
+
+  // 2. Fallback sinkron client: gunakan kredensial tersimpan / password lama siswa via secondaryAuth
   const rawCandidates = [
     options?.manualOldPassword,
     options?.manualOldPassword?.trim(),
@@ -512,10 +606,11 @@ export async function changeStudentPasswordDirect(
         return {
           success: true,
           mode: 'direct',
+          source: 'client_sync',
           email: candidateEmail,
           password: newPassword,
           displayName: student.displayName,
-          message: `Password baru untuk ${student.displayName} berhasil disimpan di sistem login dan siap langsung dipakai.`,
+          message: `Password baru untuk ${student.displayName} berhasil disimpan di sistem login Firebase dan siap langsung dipakai.`,
         };
       }
     } catch (err: any) {
@@ -524,6 +619,7 @@ export async function changeStudentPasswordDirect(
         return {
           success: false,
           requiresFallback: true,
+          adminNotConfigured: serverAdminUnavailable,
           reason: 'too_many_requests',
           email: candidateEmail,
           message: 'Terlalu banyak percobaan login pada akun ini. Tunggu beberapa menit atau kirim Link Reset Password ke email siswa.',
@@ -562,6 +658,7 @@ export async function changeStudentPasswordDirect(
       return {
         success: true,
         mode: 'reset_email',
+        source: 'reset_email',
         email: candidateEmail,
         displayName: student.displayName,
         message: `Link reset password resmi telah dikirim ke ${candidateEmail}. Minta siswa membuka aplikasi Gmail/Inbox (cek juga Spam), klik tautan reset, buat kata sandi baru, lalu login kembali.`,
@@ -570,20 +667,28 @@ export async function changeStudentPasswordDirect(
     return {
       success: false,
       requiresFallback: true,
+      adminNotConfigured: serverAdminUnavailable,
       reason: 'error',
       email: candidateEmail,
       message: resetRes.message,
     };
   }
 
+  const mismatchMsg = serverAdminUnavailable
+    ? (oldPasswordCandidates.length > 0
+        ? 'Password tersimpan tidak cocok dengan akun Firebase siswa (kemungkinan siswa pernah mereset password lewat email). Kredensial admin server belum dikonfigurasi untuk menimpa paksa akun yang tidak sinkron — masukkan password terakhir siswa atau kirim Link Reset Resmi ke email siswa.'
+        : 'Password lama siswa belum tercatat di sistem dan kredensial admin server belum dikonfigurasi. Masukkan password terakhir siswa jika diketahui, atau kirim Link Reset Resmi ke email siswa.')
+    : (oldPasswordCandidates.length > 0
+        ? 'Password tersimpan tidak lagi cocok dengan akun login siswa. Masukkan password terakhir siswa jika diketahui, atau kirim Link Reset Password ke email siswa.'
+        : 'Password lama siswa belum tercatat di sistem. Masukkan password terakhir siswa jika diketahui, atau kirim Link Reset Password ke email siswa.');
+
   return {
     success: false,
     requiresFallback: true,
+    adminNotConfigured: serverAdminUnavailable,
     reason: oldPasswordCandidates.length > 0 ? 'old_password_mismatch' : 'missing_old_password',
     email: candidateEmail,
-    message: oldPasswordCandidates.length > 0
-      ? 'Password tersimpan tidak lagi cocok dengan akun login siswa (kemungkinan siswa sudah mengganti/mereset password lewat email). Masukkan password terakhir siswa jika diketahui, atau kirim Link Reset Password ke email siswa.'
-      : 'Password lama siswa belum tercatat di sistem. Masukkan password terakhir siswa jika diketahui, atau kirim Link Reset Password ke email siswa.',
+    message: mismatchMsg,
   };
 }
 
