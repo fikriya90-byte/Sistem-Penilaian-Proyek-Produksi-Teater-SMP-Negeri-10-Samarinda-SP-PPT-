@@ -7,7 +7,7 @@ import {
   Layers, CheckCircle2, ChevronRight,
 } from 'lucide-react';
 import { doc, setDoc, collection } from 'firebase/firestore';
-import { db } from '../../core/firebase';
+import { db, formatFirestoreErrorMessage } from '../../core/firebase';
 import { useAuth } from '../../core/authContext';
 import { useToast } from '../common/Toast';
 import { getPredikat, STAGES, normalizeUserRole } from '../../core/constants';
@@ -225,21 +225,33 @@ export const ModerationModule: React.FC = () => {
       const customId = editingAssessment.id || `${editingAssessment.assessorId}_${editingAssessment.studentId}_${editingAssessment.stage}`;
       const targetRef = doc(db, 'assessments', customId);
 
-      // Catat ke assessmentHistory untuk pelacakan versi
-      const histRef = doc(collection(db, 'assessmentHistory'));
-      await setDoc(histRef, {
-        ...editingAssessment,
-        id: histRef.id,
-        originalId: customId,
-        supersededAt: now,
-        supersededBy: user.displayName,
-        supersededByUid: user.uid,
-        revisionReason: editReason.trim(),
+      // Catat ke assessmentHistory untuk pelacakan versi (non-fatal)
+      const cleanOldRecord: any = { ...editingAssessment };
+      delete cleanOldRecord._source;
+      Object.keys(cleanOldRecord).forEach(k => {
+        if (cleanOldRecord[k] === undefined) delete cleanOldRecord[k];
       });
 
+      try {
+        const histRef = doc(collection(db, 'assessmentHistory'));
+        await setDoc(histRef, {
+          ...cleanOldRecord,
+          classId: editingAssessment.classId || activeClass.id,
+          id: histRef.id,
+          originalId: customId,
+          supersededAt: now,
+          supersededBy: user.displayName,
+          supersededByUid: user.uid,
+          revisionReason: editReason.trim(),
+        });
+      } catch (histErr) {
+        console.warn('[ModerationModule] non-fatal assessmentHistory write:', histErr);
+      }
+
       const updatedRecord: AssessmentRecord = {
-        ...editingAssessment,
+        ...cleanOldRecord,
         id: customId,
+        classId: editingAssessment.classId || activeClass.id,
         totalScore: Math.round(num * 10) / 10,
         version: (editingAssessment.version || 1) + 1,
         teacherRevision: {
@@ -270,7 +282,7 @@ export const ModerationModule: React.FC = () => {
       showToast(`Nilai berhasil direvisi menjadi ${num}!`, 'success');
       setEditingAssessment(null);
     } catch (err: any) {
-      showToast('Gagal menyimpan revisi: ' + (err?.message || 'Unknown'), 'error');
+      showToast('Gagal menyimpan revisi: ' + formatFirestoreErrorMessage(err), 'error');
     } finally {
       setIsSavingRevision(false);
     }

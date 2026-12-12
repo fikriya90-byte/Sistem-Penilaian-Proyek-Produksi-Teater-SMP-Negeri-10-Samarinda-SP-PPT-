@@ -229,7 +229,7 @@ service cloud.firestore {
             (
               request.resource.data.revisionRequestId is string &&
               get(/databases/$(database)/documents/gradeRevisionRequests/$(request.resource.data.revisionRequestId)).data.studentId == request.auth.uid &&
-              get(/databases/$(database)/documents/gradeRevisionRequests/$(request.resource.data.revisionRequestId)).data.status == 'APPROVED'
+              get(/databases/$(database)/documents/gradeRevisionRequests/$(request.resource.data.revisionRequestId)).data.status in ['APPROVED', 'COMPLETED']
             )
           )
         )
@@ -253,8 +253,10 @@ service cloud.firestore {
         isTeacherOrAdmin() ||
         resource.data.studentId == request.auth.uid
       );
-      allow create: if isSignedIn() &&
-        request.resource.data.studentId == request.auth.uid;
+      allow create: if isSignedIn() && (
+        isTeacherOrAdmin() ||
+        request.resource.data.studentId == request.auth.uid
+      );
       allow update: if isSignedIn() && (
         isTeacherOrAdmin() ||
         resource.data.studentId == request.auth.uid

@@ -966,6 +966,11 @@ export async function createGradeRevisionRequestWithChat(params: {
   reason: string;
   initialChatMessage: string;
 }): Promise<string> {
+  const activeUid = auth.currentUser?.uid || params.student.uid;
+  if (!auth.currentUser || !activeUid) {
+    throw new Error('Sesi login tidak ditemukan atau telah berakhir. Silakan muat ulang halaman dan login ulang.');
+  }
+
   const now = new Date().toISOString();
   const reqRef = doc(collection(db, 'gradeRevisionRequests'));
   const msgRef = doc(collection(db, 'gradeRevisionRequests', reqRef.id, 'messages'));
@@ -975,7 +980,7 @@ export async function createGradeRevisionRequestWithChat(params: {
   const reqData: GradeRevisionRequest = {
     id: reqRef.id,
     classId: params.classId,
-    studentId: params.student.uid,
+    studentId: activeUid,
     studentName: params.student.displayName,
     role: params.student.role,
     requestType: params.requestType,
@@ -1001,15 +1006,24 @@ export async function createGradeRevisionRequestWithChat(params: {
     id: msgRef.id,
     requestId: reqRef.id,
     classId: params.classId,
-    senderId: params.student.uid,
+    senderId: activeUid,
     senderName: params.student.displayName,
     senderRole: params.student.role,
     text: chatText,
     createdAt: now,
   };
 
-  await setDoc(reqRef, sanitizeData(reqData));
-  await setDoc(msgRef, sanitizeData(msgData));
+  try {
+    await setDoc(reqRef, sanitizeData(reqData));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `gradeRevisionRequests/${reqRef.id}`);
+  }
+
+  try {
+    await setDoc(msgRef, sanitizeData(msgData));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `gradeRevisionRequests/${reqRef.id}/messages/${msgRef.id}`);
+  }
 
   return reqRef.id;
 }
@@ -1022,28 +1036,41 @@ export async function sendGradeRevisionMessage(params: {
   recipientUserIds?: string[];
   notifyTeachersFlag?: boolean;
 }): Promise<void> {
+  const activeUid = auth.currentUser?.uid || params.sender.uid;
+  if (!auth.currentUser || !activeUid) {
+    throw new Error('Sesi login tidak ditemukan atau telah berakhir. Silakan muat ulang halaman dan login ulang.');
+  }
+
   const now = new Date().toISOString();
   const cleanText = params.text.trim().slice(0, 1000);
   if (!cleanText) return;
 
   const msgRef = doc(collection(db, 'gradeRevisionRequests', params.requestId, 'messages'));
-  await setDoc(msgRef, sanitizeData({
-    id: msgRef.id,
-    requestId: params.requestId,
-    classId: params.classId,
-    senderId: params.sender.uid,
-    senderName: params.sender.displayName,
-    senderRole: params.sender.role,
-    text: cleanText,
-    createdAt: now,
-  }));
+  try {
+    await setDoc(msgRef, sanitizeData({
+      id: msgRef.id,
+      requestId: params.requestId,
+      classId: params.classId,
+      senderId: activeUid,
+      senderName: params.sender.displayName,
+      senderRole: params.sender.role,
+      text: cleanText,
+      createdAt: now,
+    }));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `gradeRevisionRequests/${params.requestId}/messages/${msgRef.id}`);
+  }
 
-  await updateDoc(doc(db, 'gradeRevisionRequests', params.requestId), {
-    lastMessagePreview: cleanText.slice(0, 200),
-    lastMessageAt: now,
-    lastMessageBy: params.sender.displayName,
-    updatedAt: now,
-  });
+  try {
+    await updateDoc(doc(db, 'gradeRevisionRequests', params.requestId), {
+      lastMessagePreview: cleanText.slice(0, 200),
+      lastMessageAt: now,
+      lastMessageBy: params.sender.displayName,
+      updatedAt: now,
+    });
+  } catch (error) {
+    console.warn('[sendGradeRevisionMessage] update parent metadata non-fatal:', error);
+  }
 
   if (params.recipientUserIds && params.recipientUserIds.length > 0) {
     await notifyUsers(params.recipientUserIds, {

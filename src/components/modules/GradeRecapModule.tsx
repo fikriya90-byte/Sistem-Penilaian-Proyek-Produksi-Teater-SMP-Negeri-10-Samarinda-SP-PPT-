@@ -7,7 +7,7 @@ import {
   Image as ImageIcon, ArrowRight, MessageSquare, Edit3, X,
 } from 'lucide-react';
 import { doc, onSnapshot, setDoc, collection } from 'firebase/firestore';
-import { db } from '../../core/firebase';
+import { db, formatFirestoreErrorMessage } from '../../core/firebase';
 import { useAuth } from '../../core/authContext';
 import {
   subscribeSheetAssessments, mergeAssessments,
@@ -1117,7 +1117,7 @@ export const GradeRecapModule: React.FC = () => {
       showToast(`✅ Nilai berhasil direvisi menjadi ${roundedScore} & riwayat tersimpan!`, 'success');
       setEditingAssessment(null);
     } catch (err: any) {
-      showToast('Gagal menyimpan revisi: ' + (err?.message || 'Unknown'), 'error');
+      showToast('Gagal menyimpan revisi: ' + formatFirestoreErrorMessage(err), 'error');
     } finally {
       setIsSavingRevision(false);
     }

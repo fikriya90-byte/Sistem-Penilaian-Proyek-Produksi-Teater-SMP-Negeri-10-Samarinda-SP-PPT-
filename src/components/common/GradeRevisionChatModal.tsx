@@ -13,7 +13,7 @@ import {
   CheckCheck,
 } from 'lucide-react';
 import { doc, onSnapshot } from 'firebase/firestore';
-import { db } from '../../core/firebase';
+import { db, formatFirestoreErrorMessage } from '../../core/firebase';
 import { useAuth } from '../../core/authContext';
 import { useToast } from './Toast';
 import { GradeRevisionMessage, GradeRevisionRequest } from '../../core/types';
@@ -130,7 +130,7 @@ export const GradeRevisionChatModal: React.FC<GradeRevisionChatModalProps> = ({
       });
       setChatText('');
     } catch (err: any) {
-      showToast('Gagal mengirim pesan: ' + (err?.message || 'Unknown'), 'error');
+      showToast('Gagal mengirim pesan: ' + formatFirestoreErrorMessage(err), 'error');
     } finally {
       setSendingMsg(false);
     }
@@ -153,7 +153,7 @@ export const GradeRevisionChatModal: React.FC<GradeRevisionChatModalProps> = ({
       );
       setTeacherNote('');
     } catch (err: any) {
-      showToast('Gagal menyetujui pengajuan: ' + (err?.message || 'Unknown'), 'error');
+      showToast('Gagal menyetujui pengajuan: ' + formatFirestoreErrorMessage(err), 'error');
     } finally {
       setProcessingDecision(null);
     }
@@ -175,7 +175,7 @@ export const GradeRevisionChatModal: React.FC<GradeRevisionChatModalProps> = ({
       showToast('Pengajuan revisi nilai ditolak dan siswa telah diberi tahu.', 'info');
       setTeacherNote('');
     } catch (err: any) {
-      showToast('Gagal menolak pengajuan: ' + (err?.message || 'Unknown'), 'error');
+      showToast('Gagal menolak pengajuan: ' + formatFirestoreErrorMessage(err), 'error');
     } finally {
       setProcessingDecision(null);
     }

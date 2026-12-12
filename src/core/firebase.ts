@@ -105,6 +105,27 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+export function formatFirestoreErrorMessage(err: any): string {
+  const raw = String(err?.message || err || 'Terjadi kesalahan.');
+  if (raw.startsWith('{') && raw.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed?.error) {
+        if (String(parsed.error).toLowerCase().includes('permission')) {
+          return `Akses Firestore ditolak (${parsed.path || 'database'}). Pastikan Anda masih login atau hubungi Guru/Admin untuk sinkronisasi aturan Firestore.`;
+        }
+        return String(parsed.error);
+      }
+    } catch {
+      /* ignore JSON parse error */
+    }
+  }
+  if (raw.toLowerCase().includes('missing or insufficient permissions')) {
+    return 'Izin Firestore ditolak (Missing or insufficient permissions). Silakan muat ulang halaman & login ulang, atau pastikan Rules Firestore terbaru sudah di-deploy.';
+  }
+  return raw;
+}
+
 // ============================================================
 // 5. UTILITAS TAMBAHAN — CEK KONEKSI & BACA SERVER
 // ============================================================

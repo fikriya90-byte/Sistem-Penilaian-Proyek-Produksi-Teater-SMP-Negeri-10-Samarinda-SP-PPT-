@@ -22,7 +22,7 @@ import {
   subscribeMyGradeRevisionRequests,
 } from '../../services/firestoreService';
 import { collection, query, where, onSnapshot, doc } from 'firebase/firestore';
-import { db } from '../../core/firebase';
+import { db, formatFirestoreErrorMessage } from '../../core/firebase';
 import { exportMultiSheetXLSX } from '../../utils/exportXLSX';
 import { subscribeSheetAssessments, mergeAssessments, fetchSheetConfig } from '../../core/sheetBackup';
 import {
@@ -221,7 +221,7 @@ export const MyGradeModule: React.FC = () => {
       setRevisionChatMessage('');
       setActiveRevisionRequestId(reqId);
     } catch (err: any) {
-      showToast('Gagal mengajukan revisi: ' + (err?.message || 'Unknown'), 'error');
+      showToast('Gagal mengajukan revisi: ' + formatFirestoreErrorMessage(err), 'error');
     } finally {
       setSubmittingRevision(false);
     }

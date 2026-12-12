@@ -35,7 +35,7 @@ import {
   saveAssessmentWithBackup, backupRecordToSheetBestEffort,
   fetchSheetConfig, subscribeSheetAssessments, mergeAssessments, inferAssessorCategory,
 } from '../../core/sheetBackup';
-import { db } from '../../core/firebase';
+import { db, formatFirestoreErrorMessage } from '../../core/firebase';
 import { useToast } from '../common/Toast';
 import { exportMultiSheetXLSX } from '../../utils/exportXLSX';
 import {
@@ -267,7 +267,7 @@ export const AssessmentModule: React.FC = () => {
       r =>
         r.classId === activeClass?.id &&
         r.requestType === 'EDIT_GIVEN' &&
-        (r.status === 'APPROVED' || r.status === 'COMPLETED') &&
+        r.status === 'APPROVED' &&
         ((assessmentId && r.targetAssessmentId === assessmentId) ||
           (r.targetStudentId === studentId && r.stage === selectedStage))
     );
@@ -383,6 +383,11 @@ export const AssessmentModule: React.FC = () => {
           initialChatMessage: `Halo guru, saya ingin merevisi nilai untuk ${selectedStudent.displayName} pada tahap ${selectedStage} dari ${existingRec.totalScore} menjadi ${totalScore100}. Alasan: ${cleanReason}. Mohon konfirmasi dan persetujuannya.`,
         });
 
+        const nextDrafts = { ...drafts };
+        delete nextDrafts[selectedStudent.uid];
+        setDrafts(nextDrafts);
+        localStorage.setItem(`spppt-drafts-${user.uid}-${activeClass.id}-${selectedStage}`, JSON.stringify(nextDrafts));
+
         showToast(`✅ Usulan revisi nilai untuk ${selectedStudent.displayName} telah dikirim ke guru. Nilai resmi lama tetap dipakai hingga guru mengonfirmasi via WhatsApp.`, 'success');
         setIsModalOpen(false);
         setIsSubmitting(false);
@@ -470,7 +475,7 @@ export const AssessmentModule: React.FC = () => {
       );
       setIsModalOpen(false);
     } catch (err: any) {
-      showToast('Gagal mengirim: ' + err.message, 'error');
+      showToast('Gagal mengirim: ' + formatFirestoreErrorMessage(err), 'error');
     } finally {
       setIsSubmitting(false);
     }
