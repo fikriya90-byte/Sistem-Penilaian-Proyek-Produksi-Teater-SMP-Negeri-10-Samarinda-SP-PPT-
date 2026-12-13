@@ -309,7 +309,7 @@ export const AllClassRecapSection: React.FC<AllClassRecapSectionProps> = ({
 
     const res = exportClassRecapSummariesXLSX(rawTargets, mode);
     showToast(
-      `✅ Berhasil export Excel ${res.classCount} kelas (${res.sheetCount} sheet, urut kelas & abjad A–Z)!`,
+      `✅ Berhasil export Excel ${res.classCount} kelas (${res.sheetCount} sheet — daftar nama siswa & nilai per sheet per kelas, urut A–Z)!`,
       'success'
     );
   };

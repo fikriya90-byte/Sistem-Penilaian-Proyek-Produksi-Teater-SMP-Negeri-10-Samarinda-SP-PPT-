@@ -970,7 +970,7 @@ export const GradeRecapModule: React.FC = () => {
       }
       const res = exportClassRecapSummariesXLSX(summaries, 'all');
       showToast(
-        `✅ Berhasil export nilai ${res.classCount} kelas (${res.sheetCount} sheet, urut kelas & abjad nama A–Z)!`,
+        `✅ Berhasil export nilai ${res.classCount} kelas (${res.sheetCount} sheet — daftar nama siswa & nilai per sheet per kelas, urut A–Z)!`,
         'success'
       );
     } catch (err: any) {

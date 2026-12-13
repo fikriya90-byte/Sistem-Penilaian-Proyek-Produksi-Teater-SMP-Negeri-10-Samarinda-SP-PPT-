@@ -26,6 +26,7 @@ function strToU8(s: string): Uint8Array {
 
 function escapeXml(s: any): string {
   return String(s ?? '')
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]/g, '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -46,6 +47,7 @@ function colLetter(n: number): string {
 
 function sanitizeSheetName(name: string, index: number): string {
   const cleaned = (name || `Sheet${index + 1}`)
+    .replace(/[\x00-\x1F]/g, '')
     .replace(/[:\\/?*\[\]]/g, '_')
     .replace(/^'+|'+$/g, '')
     .trim()
@@ -205,6 +207,7 @@ function buildWorkbook(sheetNames: string[]): string {
 
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+<bookViews><workbookView activeTab="0" showSheetTabs="1"/></bookViews>
 <sheets>${sheets}</sheets>
 </workbook>`;
 }
@@ -248,7 +251,7 @@ function buildStyles(): string {
 }
 
 // xl/worksheets/sheetN.xml
-function buildSheet(sheet: XLSXSheet): string {
+function buildSheet(sheet: XLSXSheet, sheetIndex = 0): string {
   const rowsXml: string[] = [];
 
   // Header row — pakai style s="1" (bold putih + background gelap)
@@ -265,8 +268,8 @@ function buildSheet(sheet: XLSXSheet): string {
       const ref = `${colLetter(colIdx)}${r}`;
       const num = typeof cell === 'number' ? cell : Number(cell);
       const isNumeric = typeof cell === 'number'
-        ? !isNaN(cell)
-        : (typeof cell === 'string' && cell.trim() !== '' && !isNaN(num) && /^-?\d+(\.\d+)?$/.test(cell.trim()));
+        ? Number.isFinite(cell)
+        : (typeof cell === 'string' && cell.trim() !== '' && Number.isFinite(num) && /^-?\d+(\.\d+)?$/.test(cell.trim()));
 
       if (isNumeric) {
         return `<c r="${ref}"><v>${num}</v></c>`;
@@ -286,9 +289,10 @@ function buildSheet(sheet: XLSXSheet): string {
     return `<col min="${i + 1}" max="${i + 1}" width="${width}" customWidth="1"/>`;
   }).join('');
 
+  const tabSelectedAttr = sheetIndex === 0 ? ' tabSelected="1"' : '';
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>
+<sheetViews><sheetView${tabSelectedAttr} workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>
 <sheetFormatPr defaultRowHeight="15"/>
 <cols>${cols}</cols>
 <sheetData>${rowsXml.join('')}</sheetData>
@@ -346,7 +350,7 @@ export function exportMultiSheetXLSX(filename: string, sheets: XLSXSheet[]) {
     sheets.forEach((sheet, i) => {
       entries.push({
         name: `xl/worksheets/sheet${i + 1}.xml`,
-        data: strToU8(buildSheet(sheet)),
+        data: strToU8(buildSheet(sheet, i)),
       });
     });
 

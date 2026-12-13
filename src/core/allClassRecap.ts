@@ -46,7 +46,9 @@ export interface ClassRecapSummary {
 }
 
 export function compareClassNamesNatural(a: ClassRoom, b: ClassRoom): number {
-  return (a.name || '').localeCompare(b.name || '', 'id', { numeric: true, sensitivity: 'base' });
+  const byName = (a.name || '').localeCompare(b.name || '', 'id', { numeric: true, sensitivity: 'base' });
+  if (byName !== 0) return byName;
+  return (a.code || '').localeCompare(b.code || '', 'id', { numeric: true, sensitivity: 'base' });
 }
 
 export function sortStudentRowsAlphabetically(rows: ClassStudentRow[]): ClassStudentRow[] {
@@ -218,65 +220,78 @@ export function exportClassRecapSummariesXLSX(
     compareClassNamesNatural(a.classRoom, b.classRoom)
   );
 
-  const sheetRingkasanKelas: XLSXSheet = {
-    name: 'Ringkasan Antar Kelas',
-    headers: [
-      'Kelas', 'Kode Kelas', 'Jml Siswa', 'Sudah Dinilai',
-      'Nilai Pertunjukan Kelompok', 'Rata-rata Akumulasi', 'Tertinggi', 'Terendah',
-      'Predikat A', 'Predikat B', 'Predikat C', 'Predikat D', 'Predikat E', 'Belum',
-      'Data Firestore', 'Data Sheet',
-    ],
-    rows: targetSummaries.map(s => [
-      s.classRoom.name,
-      s.classRoom.code,
-      s.studentsCount,
-      s.gradedCount,
-      s.groupPerformanceScore ?? '-',
-      s.avgAccumulated,
-      s.highest,
-      s.lowest,
-      s.distribution.A,
-      s.distribution.B,
-      s.distribution.C,
-      s.distribution.D,
-      s.distribution.E,
-      s.distribution.NONE,
-      s.firestoreCount,
-      s.sheetCount,
-    ]),
-  };
-
-  const sheetGabunganSiswa: XLSXSheet = {
-    name: 'Rekap Semua Siswa',
-    headers: [
-      'No', 'Nama Siswa', 'Kelas', 'Peran', 'Divisi',
-      'Persiapan', 'Pelaksanaan', 'Proses Pertunjukan', 'Evaluasi',
-      'Nilai Pertunjukan Kelompok', 'NILAI AKHIR', 'Predikat', 'Bobot Terisi',
-    ],
-    rows: targetSummaries.flatMap(s =>
-      sortStudentRowsAlphabetically(s.studentRows).map((row, idx) => [
-        idx + 1,
-        row.student.displayName,
-        s.classRoom.name,
-        row.student.role,
-        row.student.divisionName || 'Pemeran',
-        row.summary.perStage.PERSIAPAN.score ?? '-',
-        row.summary.perStage.PELAKSANAAN.score ?? '-',
-        row.summary.perStage.PERTUNJUKAN.score ?? '-',
-        row.summary.perStage.PASCA.score ?? '-',
-        row.summary.groupPerformance.score ?? '-',
-        row.summary.accumulatedScore,
-        row.summary.hasAnyData ? row.summary.predikat.predikat : '-',
-        `${row.summary.filledWeightPct}%`,
-      ])
-    ),
-  };
+  // Hitung duplikat nama kelas agar tiap sheet kelas punya label yang jelas
+  const nameCounts = new Map<string, number>();
+  targetSummaries.forEach(s => {
+    const key = (s.classRoom.name || '').trim().toLowerCase();
+    nameCounts.set(key, (nameCounts.get(key) || 0) + 1);
+  });
 
   const perClassSheets: XLSXSheet[] = targetSummaries.map(s => {
     const w = s.weights;
     const alphaRows = sortStudentRowsAlphabetically(s.studentRows);
+    const nameKey = (s.classRoom.name || '').trim().toLowerCase();
+    const isDuplicateName = (nameCounts.get(nameKey) || 0) > 1;
+    const sheetName = isDuplicateName && s.classRoom.code
+      ? `${s.classRoom.name} (${s.classRoom.code})`
+      : `Kelas ${s.classRoom.name}`;
+
+    const studentDataRows: (string | number)[][] = alphaRows.length > 0
+      ? alphaRows.map((row, idx) => [
+          idx + 1,
+          row.student.displayName,
+          s.classRoom.name,
+          row.student.role,
+          row.student.divisionName || 'Pemeran',
+          row.summary.perStage.PERSIAPAN.score ?? '-',
+          row.summary.perStage.PELAKSANAAN.score ?? '-',
+          row.summary.perStage.PERTUNJUKAN.score ?? '-',
+          row.summary.perStage.PASCA.score ?? '-',
+          row.summary.groupPerformance.score ?? '-',
+          row.summary.accumulatedScore,
+          row.summary.hasAnyData ? row.summary.predikat.predikat : '-',
+          row.summary.hasAnyData ? row.summary.predikat.label : 'Belum dinilai',
+          `${row.summary.filledWeightPct}%`,
+        ])
+      : [[
+          '-',
+          'Belum ada siswa terdaftar di kelas ini',
+          s.classRoom.name,
+          '-',
+          '-',
+          '-',
+          '-',
+          '-',
+          '-',
+          s.groupPerformanceScore ?? '-',
+          '-',
+          '-',
+          'Belum ada data',
+          '0%',
+        ]];
+
+    const footerRows: (string | number)[][] = [
+      ['', '', '', '', '', '', '', '', '', '', '', '', '', ''],
+      [
+        '',
+        `Ringkasan ${s.classRoom.name} (${s.classRoom.code || '-'})`,
+        `${s.gradedCount}/${s.studentsCount} dinilai`,
+        '',
+        'Rata-rata Kelas',
+        '',
+        '',
+        '',
+        '',
+        s.groupPerformanceScore ?? '-',
+        s.avgAccumulated,
+        '',
+        `Min ${s.lowest} • Maks ${s.highest}`,
+        `A:${s.distribution.A} B:${s.distribution.B} C:${s.distribution.C} D:${s.distribution.D} E:${s.distribution.E}`,
+      ],
+    ];
+
     return {
-      name: `Kelas ${s.classRoom.name}`,
+      name: sheetName,
       headers: [
         'No', 'Nama Siswa', 'Kelas', 'Peran', 'Divisi',
         `Persiapan (${w.PERSIAPAN}%)`,
@@ -286,22 +301,7 @@ export function exportClassRecapSummariesXLSX(
         `Nilai Pertunjukan (${w.NILAI_PERTUNJUKAN}%)`,
         'NILAI AKHIR', 'Predikat', 'Keterangan', 'Bobot Terisi',
       ],
-      rows: alphaRows.map((row, idx) => [
-        idx + 1,
-        row.student.displayName,
-        s.classRoom.name,
-        row.student.role,
-        row.student.divisionName || 'Pemeran',
-        row.summary.perStage.PERSIAPAN.score ?? '-',
-        row.summary.perStage.PELAKSANAAN.score ?? '-',
-        row.summary.perStage.PERTUNJUKAN.score ?? '-',
-        row.summary.perStage.PASCA.score ?? '-',
-        row.summary.groupPerformance.score ?? '-',
-        row.summary.accumulatedScore,
-        row.summary.hasAnyData ? row.summary.predikat.predikat : '-',
-        row.summary.hasAnyData ? row.summary.predikat.label : 'Belum dinilai',
-        `${row.summary.filledWeightPct}%`,
-      ]),
+      rows: [...studentDataRows, ...footerRows],
     };
   });
 
@@ -312,7 +312,6 @@ export function exportClassRecapSummariesXLSX(
       ? targetSummaries[0].classRoom.name.replace(/\s+/g, '_')
       : `${targetSummaries.length}_Kelas_Pilihan`;
 
-  const allSheets = [sheetRingkasanKelas, sheetGabunganSiswa, ...perClassSheets];
-  exportMultiSheetXLSX(`Rekap_Nilai_${label}_${dateTag}.xlsx`, allSheets);
-  return { classCount: targetSummaries.length, sheetCount: allSheets.length };
+  exportMultiSheetXLSX(`Rekap_Nilai_${label}_${dateTag}.xlsx`, perClassSheets);
+  return { classCount: targetSummaries.length, sheetCount: perClassSheets.length };
 }
