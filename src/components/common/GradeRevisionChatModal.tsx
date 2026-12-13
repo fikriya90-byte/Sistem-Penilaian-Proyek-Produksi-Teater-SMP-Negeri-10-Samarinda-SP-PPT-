@@ -161,6 +161,9 @@ export const GradeRevisionChatModal: React.FC<GradeRevisionChatModalProps> = ({
     };
   }, [requestId]);
 
+  const [targetPhone, setTargetPhone] = useState<string>('');
+  const [targetPersonName, setTargetPersonName] = useState<string>('');
+
   useEffect(() => {
     const clsId = request?.classId || initialRequest?.classId;
     if (!clsId) return;
@@ -173,10 +176,20 @@ export const GradeRevisionChatModal: React.FC<GradeRevisionChatModalProps> = ({
           setGuruPhone(guru.phone || '');
           setGuruName(guru.displayName || '');
         }
+        if (request) {
+          // Jika EDIT_GIVEN (mengubah nilai ke teman), penilai adalah request.studentId, dan yang dinilai adalah request.targetStudentId.
+          // Jika REVIEW_RECEIVED (meninjau nilai diterima), pemohon adalah request.studentId.
+          const personUidToContact = request.requestType === 'EDIT_GIVEN' ? request.studentId : (request.targetStudentId || request.studentId);
+          const foundPerson = list.find(u => u.uid === personUidToContact);
+          if (foundPerson) {
+            setTargetPhone(foundPerson.phone || '');
+            setTargetPersonName(foundPerson.displayName || '');
+          }
+        }
       })
       .catch(() => {});
     return () => { active = false; };
-  }, [request?.classId, initialRequest?.classId]);
+  }, [request?.classId, initialRequest?.classId, request?.studentId, request?.targetStudentId, request?.requestType]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -290,6 +303,17 @@ export const GradeRevisionChatModal: React.FC<GradeRevisionChatModalProps> = ({
       : `https://wa.me/?text=${encodeURIComponent(msg)}`;
   })();
 
+  const teacherWhatsAppHref = (() => {
+    if (!request) return '#';
+    let phoneClean = targetPhone.replace(/\D/g, '');
+    if (phoneClean.startsWith('0')) phoneClean = '62' + phoneClean.slice(1);
+    const personName = targetPersonName || (request.requestType === 'EDIT_GIVEN' ? request.studentName : (request.targetStudentName || 'Siswa'));
+    const msg = `Halo ${personName}, saya ${user?.displayName || 'Guru'} terkait penilaian Anda pada Tahap ${request.stage}.`;
+    return phoneClean
+      ? `https://wa.me/${phoneClean}?text=${encodeURIComponent(msg)}`
+      : `https://wa.me/?text=${encodeURIComponent(msg)}`;
+  })();
+
   const st = request ? (statusMeta[request.status] || statusMeta.PENDING) : statusMeta.PENDING;
   const badWordCheck = checkRevisionBadWords(chatText);
 
@@ -345,6 +369,26 @@ export const GradeRevisionChatModal: React.FC<GradeRevisionChatModalProps> = ({
                   className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs shrink-0"
                 >
                   💬 WhatsApp Guru
+                </a>
+              </div>
+            )}
+
+            {/* WhatsApp Student/Assessor Prompt for Teacher */}
+            {canConfirm && (
+              <div className="px-4 py-3 bg-blue-50 dark:bg-blue-500/10 border-b border-blue-200 dark:border-blue-500/30 flex items-center justify-between gap-3 shrink-0">
+                <div className="text-xs text-blue-900 dark:text-blue-200">
+                  <p className="font-black">Hubungi Penilai ({targetPersonName || 'Siswa'}) via WhatsApp</p>
+                  <p className="text-[11px] opacity-90">
+                    {targetPhone ? `No. WA: ${targetPhone}` : 'Nomor WhatsApp belum terdaftar.'}
+                  </p>
+                </div>
+                <a
+                  href={teacherWhatsAppHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs shrink-0"
+                >
+                  💬 Chat WhatsApp Penilai
                 </a>
               </div>
             )}
