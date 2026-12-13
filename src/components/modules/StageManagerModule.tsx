@@ -12,7 +12,13 @@ import { ProductionStage } from '../../core/types';
 import {
   doc, setDoc, getDoc, collection, query, where, getDocs, writeBatch,
 } from 'firebase/firestore';
-import { db } from '../../core/firebase';
+import {
+  db,
+  formatFirestoreErrorMessage,
+  isIndexedDbError,
+  recoverFromIndexedDbError,
+  clearAllDatabaseCacheAndReload,
+} from '../../core/firebase';
 import { recordAuditLog } from '../../services/firestoreService';
 
 interface StageDeadline {
@@ -308,7 +314,18 @@ export const StageManagerModule: React.FC = () => {
       showToast(`${toCarry.length} deadline dipindah!`, 'success');
       setCarryOverCount(0);
     } catch (err: any) {
-      showToast('Gagal memindahkan deadline: ' + (err?.message || 'Unknown error'), 'error');
+      if (isIndexedDbError(err)) {
+        recoverFromIndexedDbError(err);
+        showToast(
+          'Cache lokal peramban (IndexedDB) mengalami gangguan. Sedang memulihkan ke mode aman...',
+          'warning'
+        );
+        setTimeout(() => {
+          window.location.reload();
+        }, 1800);
+        return;
+      }
+      showToast('Gagal memindahkan deadline: ' + formatFirestoreErrorMessage(err), 'error');
     } finally {
       setIsCarryingOver(false);
     }
@@ -385,7 +402,18 @@ export const StageManagerModule: React.FC = () => {
       showToast('Konfigurasi tahapan berhasil disimpan!', 'success');
     } catch (err: any) {
       console.error('Stage save error:', err);
-      showToast('Gagal menyimpan: ' + (err?.message || 'Unknown error'), 'error');
+      if (isIndexedDbError(err)) {
+        recoverFromIndexedDbError(err);
+        showToast(
+          'Terdeteksi gangguan cache IndexedDB peramban (Chrome). Cache lokal dibersihkan & sistem beralih ke mode aman. Memuat ulang...',
+          'warning'
+        );
+        setTimeout(() => {
+          window.location.reload();
+        }, 1800);
+        return;
+      }
+      showToast('Gagal menyimpan: ' + formatFirestoreErrorMessage(err), 'error');
     } finally {
       setSubmitting(false);
     }
@@ -432,11 +460,25 @@ export const StageManagerModule: React.FC = () => {
             </div>
           </div>
 
-          <button onClick={handleSave} disabled={submitting || loading}
-            className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs flex items-center gap-2 shadow-lg transition disabled:opacity-50">
-            <Save className="w-4 h-4" />
-            <span>{submitting ? 'Menyimpan...' : 'Simpan Konfigurasi'}</span>
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={async () => {
+                showToast('Membersihkan cache lokal peramban & memuat ulang...', 'info');
+                await clearAllDatabaseCacheAndReload();
+              }}
+              title="Klik jika penyimpanan peramban bermasalah atau gagal menyimpan"
+              className="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white font-medium text-xs flex items-center gap-1.5 border border-slate-700 transition"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Pulihkan Cache</span>
+            </button>
+            <button onClick={handleSave} disabled={submitting || loading}
+              className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs flex items-center gap-2 shadow-lg transition disabled:opacity-50">
+              <Save className="w-4 h-4" />
+              <span>{submitting ? 'Menyimpan...' : 'Simpan Konfigurasi'}</span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -662,10 +704,24 @@ export const StageManagerModule: React.FC = () => {
         <div className="text-xs text-slate-300">
           <strong className="text-white">Tips:</strong> Isi jam mulai & selesai agar countdown akurat.
         </div>
-        <button onClick={handleSave} disabled={submitting || loading}
-          className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs flex items-center gap-2 shadow-lg disabled:opacity-50">
-          <Save className="w-4 h-4" /> {submitting ? 'Menyimpan...' : 'Simpan Semua'}
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={async () => {
+              showToast('Membersihkan cache lokal peramban & memuat ulang...', 'info');
+              await clearAllDatabaseCacheAndReload();
+            }}
+            title="Klik jika penyimpanan peramban bermasalah atau gagal menyimpan"
+            className="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white font-medium text-xs flex items-center gap-1.5 border border-slate-700 transition"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>Pulihkan Cache</span>
+          </button>
+          <button onClick={handleSave} disabled={submitting || loading}
+            className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs flex items-center gap-2 shadow-lg disabled:opacity-50">
+            <Save className="w-4 h-4" /> {submitting ? 'Menyimpan...' : 'Simpan Semua'}
+          </button>
+        </div>
       </div>
     </div>
   );

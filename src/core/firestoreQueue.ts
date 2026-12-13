@@ -1,8 +1,8 @@
-// src/core/firestoreQueue.ts
 import {
   getDocs, getDoc, setDoc, updateDoc, deleteDoc, writeBatch, onSnapshot,
   Query, DocumentReference, DocumentData, Unsubscribe,
 } from 'firebase/firestore';
+import { isIndexedDbError, recoverFromIndexedDbError } from './firebase';
 
 class FirestoreQueue {
   public queue: Array<{ execute: () => Promise<any>; resolve: any; reject: any; retries: number; write: boolean }> = [];
@@ -48,16 +48,26 @@ class FirestoreQueue {
     } catch (error: any) {
       const msg = error?.message || '';
       const code = error?.code || '';
-      const isRetryable = code === 'resource-exhausted' || code === 'unavailable' || msg.includes('quota');
+      const isIdb = isIndexedDbError(error);
 
-      if (isRetryable && task.retries < 15) {
-        task.retries++;
-        const delay = Math.min(3000 * Math.pow(2, task.retries), 60000);
-        this.pauseUntil = Date.now() + delay;
-      } else {
+      if (isIdb) {
+        // Jangan coba ulang 15x untuk error lokal IndexedDB (bukan masalah jaringan/kuota)
+        recoverFromIndexedDbError(error);
         this.queue.shift();
         task.reject(error);
         this.notify();
+      } else {
+        const isRetryable = code === 'resource-exhausted' || code === 'unavailable' || msg.includes('quota');
+
+        if (isRetryable && task.retries < 15) {
+          task.retries++;
+          const delay = Math.min(3000 * Math.pow(2, task.retries), 60000);
+          this.pauseUntil = Date.now() + delay;
+        } else {
+          this.queue.shift();
+          task.reject(error);
+          this.notify();
+        }
       }
       this.processing = false;
       setTimeout(() => this.process(), 1000);
