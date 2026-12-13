@@ -11,12 +11,15 @@ import {
   AlertTriangle,
   Award,
   CheckCheck,
+  Users,
+  Phone,
+  MessageCircle,
 } from 'lucide-react';
 import { doc, onSnapshot } from 'firebase/firestore';
 import { db, formatFirestoreErrorMessage } from '../../core/firebase';
 import { useAuth } from '../../core/authContext';
 import { useToast } from './Toast';
-import { GradeRevisionMessage, GradeRevisionRequest } from '../../core/types';
+import { AssessmentRecord, GradeRevisionMessage, GradeRevisionRequest, UserProfile } from '../../core/types';
 import {
   approveGradeRevisionRequest,
   rejectGradeRevisionRequest,
@@ -24,7 +27,9 @@ import {
   subscribeGradeRevisionMessages,
   fetchUsersByClass,
   mapComplaintDocToRevisionRequest,
+  subscribeAssessments,
 } from '../../services/firestoreService';
+import { subscribeSheetAssessments, mergeAssessments } from '../../core/sheetBackup';
 
 const BAD_WORDS = [
   'anjing', 'anjg', 'anjir', 'bangsat', 'bajingan', 'kontol', 'kntl', 'memek', 'mmk',
@@ -161,35 +166,102 @@ export const GradeRevisionChatModal: React.FC<GradeRevisionChatModalProps> = ({
     };
   }, [requestId]);
 
-  const [targetPhone, setTargetPhone] = useState<string>('');
-  const [targetPersonName, setTargetPersonName] = useState<string>('');
+  const [classUsers, setClassUsers] = useState<UserProfile[]>([]);
+  const [assessmentsFs, setAssessmentsFs] = useState<AssessmentRecord[]>([]);
+  const [sheetAssessments, setSheetAssessments] = useState<AssessmentRecord[]>([]);
 
   useEffect(() => {
     const clsId = request?.classId || initialRequest?.classId;
     if (!clsId) return;
     let active = true;
+
     fetchUsersByClass(clsId)
       .then(list => {
         if (!active) return;
+        setClassUsers(list);
         const guru = list.find(u => ['Guru Pengampu', 'Guru Pembina', 'Admin', 'Super Admin'].includes(u.role) && u.phone);
         if (guru) {
           setGuruPhone(guru.phone || '');
           setGuruName(guru.displayName || '');
         }
-        if (request) {
-          // Jika EDIT_GIVEN (mengubah nilai ke teman), penilai adalah request.studentId, dan yang dinilai adalah request.targetStudentId.
-          // Jika REVIEW_RECEIVED (meninjau nilai diterima), pemohon adalah request.studentId.
-          const personUidToContact = request.requestType === 'EDIT_GIVEN' ? request.studentId : (request.targetStudentId || request.studentId);
-          const foundPerson = list.find(u => u.uid === personUidToContact);
-          if (foundPerson) {
-            setTargetPhone(foundPerson.phone || '');
-            setTargetPersonName(foundPerson.displayName || '');
-          }
-        }
       })
       .catch(() => {});
-    return () => { active = false; };
-  }, [request?.classId, initialRequest?.classId, request?.studentId, request?.targetStudentId, request?.requestType]);
+
+    const unsubAssessments = subscribeAssessments(clsId, setAssessmentsFs);
+    const unsubSheet = subscribeSheetAssessments(
+      clsId,
+      rows => {
+        if (active) setSheetAssessments(rows as any);
+      },
+      () => {}
+    );
+
+    return () => {
+      active = false;
+      unsubAssessments();
+      unsubSheet();
+    };
+  }, [request?.classId, initialRequest?.classId]);
+
+  const allAssessments = React.useMemo(
+    () => mergeAssessments(assessmentsFs as any[], sheetAssessments as any[]) as AssessmentRecord[],
+    [assessmentsFs, sheetAssessments]
+  );
+
+  // Siswa pemohon (misal: Josei)
+  const applicantStudentId = request?.studentId || '';
+  const applicantUser = React.useMemo(
+    () => classUsers.find(u => u.uid === applicantStudentId),
+    [classUsers, applicantStudentId]
+  );
+
+  // Daftar siswa yang MENILAI si pemohon (Josei)
+  const assessorList = React.useMemo(() => {
+    if (!request || !allAssessments.length) return [];
+
+    // Siswa yang dinilai adalah si pemohon (Josei)
+    const evaluatedStudentUid = request.studentId;
+    const peerAssessments = allAssessments.filter(a => {
+      if (a.studentId !== evaluatedStudentUid) return false;
+      if (a.assessorId === evaluatedStudentUid) return false;
+      if (['Guru Pengampu', 'Guru Pembina', 'Admin', 'Super Admin'].includes(a.assessorRole || '')) return false;
+      return true;
+    });
+
+    // Utamakan tahap yang diajukan dalam permohonan revisi
+    const stageMatches = peerAssessments.filter(a => a.stage === request.stage);
+    const relevantAssessments = stageMatches.length > 0 ? stageMatches : peerAssessments;
+
+    const list: Array<{
+      id: string;
+      name: string;
+      role: string;
+      phone?: string;
+      score?: number;
+      stage: string;
+      comment?: string;
+    }> = [];
+
+    const seen = new Set<string>();
+    relevantAssessments.forEach(a => {
+      if (seen.has(a.assessorId)) return;
+      seen.add(a.assessorId);
+      const u = classUsers.find(
+        usr => usr.uid === a.assessorId || usr.displayName.toLowerCase() === (a.assessorName || '').toLowerCase()
+      );
+      list.push({
+        id: a.assessorId,
+        name: u?.displayName || a.assessorName || 'Penilai',
+        role: u?.role || a.assessorRole || 'Siswa',
+        phone: u?.phone || '',
+        score: a.totalScore,
+        stage: a.stage,
+        comment: a.comment,
+      });
+    });
+
+    return list;
+  }, [request, allAssessments, classUsers]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -303,16 +375,22 @@ export const GradeRevisionChatModal: React.FC<GradeRevisionChatModalProps> = ({
       : `https://wa.me/?text=${encodeURIComponent(msg)}`;
   })();
 
-  const teacherWhatsAppHref = (() => {
-    if (!request) return '#';
-    let phoneClean = targetPhone.replace(/\D/g, '');
-    if (phoneClean.startsWith('0')) phoneClean = '62' + phoneClean.slice(1);
-    const personName = targetPersonName || (request.requestType === 'EDIT_GIVEN' ? request.studentName : (request.targetStudentName || 'Siswa'));
-    const msg = `Halo ${personName}, saya ${user?.displayName || 'Guru'} terkait penilaian Anda pada Tahap ${request.stage}.`;
-    return phoneClean
-      ? `https://wa.me/${phoneClean}?text=${encodeURIComponent(msg)}`
-      : `https://wa.me/?text=${encodeURIComponent(msg)}`;
-  })();
+  const buildAssessorWhatsAppUrl = (assessorName: string, phone: string, score?: number) => {
+    let clean = (phone || '').replace(/\D/g, '');
+    if (clean.startsWith('0')) clean = '62' + clean.slice(1);
+    const teacherLabel = user?.displayName ? `${user.displayName} (Guru Pengampu)` : 'Guru Pengampu';
+    const scoreText = typeof score === 'number' ? ` dengan skor ${score}` : '';
+    const msg = `Halo ${assessorName}, saya ${teacherLabel} dari kelas IX SP-PPT.\n\nSaya ingin berkoordinasi terkait penilaian yang kamu berikan untuk rekanmu ${request?.studentName} pada Tahap ${request?.stage}${scoreText}.\n\nMohon bantuannya untuk meninjau dan merevisi penilaian tersebut di aplikasi SP-PPT. Terima kasih.`;
+    return clean ? `https://wa.me/${clean}?text=${encodeURIComponent(msg)}` : '#';
+  };
+
+  const buildApplicantWhatsAppUrl = (applicantName: string, phone: string) => {
+    let clean = (phone || '').replace(/\D/g, '');
+    if (clean.startsWith('0')) clean = '62' + clean.slice(1);
+    const teacherLabel = user?.displayName ? `${user.displayName} (Guru Pengampu)` : 'Guru Pengampu';
+    const msg = `Halo ${applicantName}, saya ${teacherLabel} terkait pengajuan permohonan revisi nilai Anda pada Tahap ${request?.stage}.`;
+    return clean ? `https://wa.me/${clean}?text=${encodeURIComponent(msg)}` : '#';
+  };
 
   const st = request ? (statusMeta[request.status] || statusMeta.PENDING) : statusMeta.PENDING;
   const badWordCheck = checkRevisionBadWords(chatText);
@@ -373,23 +451,88 @@ export const GradeRevisionChatModal: React.FC<GradeRevisionChatModalProps> = ({
               </div>
             )}
 
-            {/* WhatsApp Student/Assessor Prompt for Teacher */}
+            {/* WhatsApp Siswa-Siswa Penilai Pemohon (Khusus Guru) */}
             {canConfirm && (
-              <div className="px-4 py-3 bg-blue-50 dark:bg-blue-500/10 border-b border-blue-200 dark:border-blue-500/30 flex items-center justify-between gap-3 shrink-0">
-                <div className="text-xs text-blue-900 dark:text-blue-200">
-                  <p className="font-black">Hubungi Penilai ({targetPersonName || 'Siswa'}) via WhatsApp</p>
-                  <p className="text-[11px] opacity-90">
-                    {targetPhone ? `No. WA: ${targetPhone}` : 'Nomor WhatsApp belum terdaftar.'}
-                  </p>
+              <div className="px-4 py-3 bg-gradient-to-br from-indigo-50/90 to-blue-50/90 dark:from-indigo-950/40 dark:to-slate-900 border-b border-indigo-200 dark:border-indigo-500/30 space-y-2.5 shrink-0">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div>
+                    <p className="text-xs font-black text-indigo-950 dark:text-indigo-200 flex items-center gap-1.5">
+                      <Users className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                      Siswa yang Menilai {request.studentName} ({request.stage})
+                    </p>
+                    <p className="text-[11px] text-indigo-800/80 dark:text-indigo-300">
+                      Klik tombol Chat WA di bawah untuk menghubungi siswa penilai agar merevisi nilai {request.studentName}:
+                    </p>
+                  </div>
+                  {applicantUser?.phone && (
+                    <a
+                      href={buildApplicantWhatsAppUrl(request.studentName, applicantUser.phone)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:text-emerald-600 dark:hover:text-emerald-400 flex items-center gap-1 bg-white dark:bg-slate-800 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 shadow-2xs transition"
+                      title="Chat WA Siswa Pemohon"
+                    >
+                      <Phone className="w-3 h-3 text-emerald-500" /> WA Pemohon ({request.studentName})
+                    </a>
+                  )}
                 </div>
-                <a
-                  href={teacherWhatsAppHref}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs shrink-0"
-                >
-                  💬 Chat WhatsApp Penilai
-                </a>
+
+                {assessorList.length === 0 ? (
+                  <div className="p-3 rounded-xl bg-white/80 dark:bg-slate-800/80 border border-indigo-200/60 dark:border-indigo-500/30 text-center">
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Belum ada catatan penilaian rekan yang tercatat untuk <strong>{request.studentName}</strong> pada tahap <strong>{request.stage}</strong>.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-48 overflow-y-auto pr-1">
+                    {assessorList.map(a => {
+                      const hasPhone = !!a.phone;
+                      const waUrl = hasPhone ? buildAssessorWhatsAppUrl(a.name, a.phone!, a.score) : '#';
+                      return (
+                        <div
+                          key={a.id}
+                          className="p-2.5 rounded-xl bg-white dark:bg-slate-800 border border-indigo-100 dark:border-slate-700 shadow-2xs flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="text-xs font-black text-slate-900 dark:text-white truncate max-w-[130px]">
+                                {a.name}
+                              </span>
+                              <span className="text-[9px] font-bold px-1.5 py-0.2 rounded bg-indigo-100 dark:bg-indigo-500/20 text-indigo-800 dark:text-indigo-300 shrink-0">
+                                Skor: {a.score ?? '-'}
+                              </span>
+                            </div>
+                            <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                              {a.role} {a.phone ? `• ${a.phone}` : '• No WA Kosong'}
+                            </p>
+                            {a.comment && (
+                              <p className="text-[10px] text-slate-600 dark:text-slate-300 italic truncate max-w-[170px]">
+                                &ldquo;{a.comment}&rdquo;
+                              </p>
+                            )}
+                          </div>
+
+                          {hasPhone ? (
+                            <a
+                              href={waUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] flex items-center gap-1 shrink-0 shadow-2xs transition"
+                              title={`Kirim WA ke penilai ${a.name}`}
+                            >
+                              <MessageCircle className="w-3.5 h-3.5" />
+                              <span>Chat WA</span>
+                            </a>
+                          ) : (
+                            <span className="text-[10px] font-bold text-slate-400 bg-slate-100 dark:bg-slate-700 px-2 py-1 rounded-lg shrink-0">
+                              WA Kosong
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             )}
             {/* Ringkasan Pengajuan */}
