@@ -318,6 +318,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         ]},
         { title: 'Penilaian', icon: Award, items: [
             { id: 'nilai', label: 'Nilai & Penilaian', icon: Award },
+            { id: 'nilai-saya', label: 'Nilai Saya', icon: Award },
             { id: 'rekap-nilai', label: 'Rekap Nilai Akhir', icon: BarChart3 },
         ]},
         { title: 'Presensi', icon: ClipboardList, items: [{ id: 'absensi', label: 'Presensi', icon: ClipboardList }] },
@@ -373,6 +374,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         ]},
         { title: 'Penilaian', icon: Award, items: [
             { id: 'nilai', label: 'Nilai Anggota', icon: Award },
+            { id: 'nilai-saya', label: 'Nilai Saya', icon: Award },
             { id: 'rekap-nilai', label: 'Rekap Nilai Akhir', icon: BarChart3 },
         ]},
         { title: 'Presensi & Jadwal', icon: ClipboardList, items: [
